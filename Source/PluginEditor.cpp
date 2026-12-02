@@ -1,5 +1,7 @@
-﻿#include "PluginEditor.h"
+#include "PluginEditor.h"
 #include "ui/Theme.h"
+#include "AcnaUserPaths.h"
+#include "AcnaBrand.h"
 
 #include <cmath>
 #include <vector>
@@ -2063,6 +2065,812 @@ private:
 };
 
 //==============================================================================
+class ACNABreaksAudioProcessorEditor::SongPage final : public juce::Component
+{
+public:
+    explicit SongPage (ACNABreaksAudioProcessorEditor& e)
+        : editor (e), processor (e.processor)
+    {
+        songModeButton.setButtonText ("SONG MODE");
+        songModeButton.setClickingTogglesState (true);
+        songModeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+            processor.parameters, "songMode", songModeButton);
+        addAndMakeVisible (songModeButton);
+
+        lengthBox.addItemList ({ "4", "8", "12", "16" }, 1);
+        lengthBox.setSelectedId (2, juce::dontSendNotification);
+        lengthBox.onChange = [this]
+        {
+            static constexpr std::array<int, 4> lengths { 4, 8, 12, 16 };
+            const auto index = juce::jlimit (0, 3, lengthBox.getSelectedId() - 1);
+            processor.getSongModel().setLength (lengths[(size_t) index]);
+            processor.rewindTransport();
+            refresh();
+        };
+        addAndMakeVisible (lengthBox);
+
+        autoArrangeButton.setButtonText ("AUTO ARRANGE");
+        autoArrangeButton.onClick = [this]
+        {
+            processor.autoArrangeSong();
+            editor.setStatus ("SONG  /  AUTO ARRANGEMENT BUILT");
+            refresh();
+        };
+        addAndMakeVisible (autoArrangeButton);
+
+        clearSongButton.setButtonText ("CLEAR");
+        clearSongButton.onClick = [this]
+        {
+            processor.getSongModel().clear();
+            refresh();
+        };
+        addAndMakeVisible (clearSongButton);
+
+        renderSongButton.setButtonText ("RENDER SONG");
+        renderSongButton.onClick = [this] { editor.beginFileExport (6, 1); };
+        addAndMakeVisible (renderSongButton);
+
+        for (int index = 0; index < SongModel::maxSections; ++index)
+        {
+            auto& pattern = sectionPatterns[(size_t) index];
+            pattern.addItemList ({ "01", "02", "03", "04", "05", "06", "07", "08" }, 1);
+            pattern.setSelectedId (1, juce::dontSendNotification);
+            pattern.onChange = [this, index]
+            {
+                if (updating)
+                    return;
+
+                selectedSection = index;
+                processor.getSongModel().setSectionPattern (index, sectionPatterns[(size_t) index].getSelectedId() - 1);
+                refresh();
+            };
+            addAndMakeVisible (pattern);
+
+            auto& bars = sectionBars[(size_t) index];
+            bars.addItemList ({ "1", "2", "4", "8" }, 1);
+            bars.setSelectedId (2, juce::dontSendNotification);
+            bars.onChange = [this, index]
+            {
+                if (updating)
+                    return;
+
+                static constexpr std::array<int, 4> values { 1, 2, 4, 8 };
+                selectedSection = index;
+                const auto selection = juce::jlimit (0, 3, sectionBars[(size_t) index].getSelectedId() - 1);
+                processor.getSongModel().setSectionBars (index, values[(size_t) selection]);
+                refresh();
+            };
+            addAndMakeVisible (bars);
+        }
+
+        // Selected-section editor: break and bass behaviour for the arrangement.
+        styleCaption (sectionEditorLabel, "SECTION 01", 8.2f);
+        addAndMakeVisible (sectionEditorLabel);
+
+        sectionEditorLabel.setTooltip ("Select a section by clicking its column, then edit its break and bass behaviour.");
+        styleCaption (transposeLabel, "TRANS", 7.8f);
+        addAndMakeVisible (transposeLabel);
+
+        sectionBassBox.addItem ("BASS FOLLOW", 1);
+
+        for (int pattern = 0; pattern < 8; ++pattern)
+            sectionBassBox.addItem ("BASS " + bassPatternNames()[pattern], pattern + 2);
+
+        sectionBassBox.onChange = [this]
+        {
+            if (updating)
+                return;
+
+            processor.getSongModel().setSectionBassPattern (selectedSection,
+                                                            sectionBassBox.getSelectedId() - 2);
+            repaint();
+        };
+        sectionBassBox.setTooltip ("Bass pattern for the selected section. FOLLOW uses the global pattern.");
+        addAndMakeVisible (sectionBassBox);
+
+        static const std::array<const char*, 7> transposeNames { "-12", "-7", "-5", "0", "+5", "+7", "+12" };
+        juce::StringArray transposeItems;
+
+        for (auto* name : transposeNames)
+            transposeItems.add (name);
+
+        sectionTransposeBox.addItemList (transposeItems, 1);
+        sectionTransposeBox.onChange = [this]
+        {
+            if (updating)
+                return;
+
+            static constexpr std::array<int, 7> transposeValues { -12, -7, -5, 0, 5, 7, 12 };
+            const auto index = juce::jlimit (0, 6, sectionTransposeBox.getSelectedId() - 1);
+            processor.getSongModel().setSectionBassTranspose (selectedSection, transposeValues[(size_t) index]);
+            repaint();
+        };
+        sectionTransposeBox.setTooltip ("Bass transpose for the selected section, in semitones.");
+        addAndMakeVisible (sectionTransposeBox);
+
+        sectionBreakButton.setClickingTogglesState (true);
+        sectionBreakButton.setTooltip ("Mute the break scheduler for the selected song section.");
+        sectionBreakButton.onClick = [this]
+        {
+            if (updating)
+                return;
+
+            processor.getSongModel().setSectionBreakOn (selectedSection, sectionBreakButton.getToggleState());
+            repaint();
+        };
+        addAndMakeVisible (sectionBreakButton);
+
+        sectionBassOnButton.setClickingTogglesState (true);
+        sectionBassOnButton.setTooltip ("Mute the sub bass for the selected song section.");
+        sectionBassOnButton.onClick = [this]
+        {
+            if (updating)
+                return;
+
+            processor.getSongModel().setSectionBassOn (selectedSection, sectionBassOnButton.getToggleState());
+            repaint();
+        };
+        addAndMakeVisible (sectionBassOnButton);
+
+        // ------------------------------------------------------------------
+        // Slice workbench
+        // ------------------------------------------------------------------
+        static const std::array<const char*, 8> chainNames {
+            "< MOVE", "MOVE >", "DUPLICATE", "DELETE", "SHUFFLE", "REVERSE", "RESET", "RENDER CHAIN"
+        };
+
+        for (int index = 0; index < 8; ++index)
+        {
+            chainButtons[(size_t) index].setButtonText (chainNames[(size_t) index]);
+            addAndMakeVisible (chainButtons[(size_t) index]);
+        }
+
+        chainButtons[0].onClick = [this]
+        {
+            if (chainCursor > 0)
+            {
+                processor.moveSliceChainEntry (chainCursor, chainCursor - 1);
+                --chainCursor;
+                refresh();
+            }
+        };
+        chainButtons[1].onClick = [this]
+        {
+            if (chainCursor + 1 < processor.getSliceChainLength())
+            {
+                processor.moveSliceChainEntry (chainCursor, chainCursor + 1);
+                ++chainCursor;
+                refresh();
+            }
+        };
+        chainButtons[2].onClick = [this]
+        {
+            processor.duplicateSliceChainEntry (chainCursor);
+            ++chainCursor;
+            refresh();
+        };
+        chainButtons[3].onClick = [this]
+        {
+            processor.removeSliceChainEntry (chainCursor);
+            refresh();
+        };
+        chainButtons[4].onClick = [this] { processor.shuffleSliceChain(); refresh(); };
+        chainButtons[5].onClick = [this] { processor.reverseSliceChain(); refresh(); };
+        chainButtons[6].onClick = [this] { processor.resetSliceChain(); chainCursor = 0; refresh(); };
+        chainButtons[7].onClick = [this]
+        {
+            if (processor.renderSliceChain())
+            {
+                chainCursor = 0;
+                editor.selectedSlice = 0;
+                editor.waveform.setSelectedSlice (0);
+                editor.refreshAll();
+                refresh();
+                editor.setStatus ("SLICE CHAIN  /  RENDERED TO NEW BREAK");
+            }
+            else
+            {
+                editor.setStatus ("SLICE CHAIN  /  NOTHING TO RENDER");
+            }
+        };
+
+        chainSummary.setFont (monoFont (8.4f));
+        chainSummary.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (chainSummary);
+        chainSelected.setFont (monoFont (8.0f));
+        chainSelected.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (chainSelected);
+
+        static const std::array<const char*, 4> sliceOpNames { "REVERSE", "HALF", "DOUBLE", "MUTE" };
+
+        for (int index = 0; index < 4; ++index)
+        {
+            sliceOpButtons[(size_t) index].setButtonText (sliceOpNames[(size_t) index]);
+            addAndMakeVisible (sliceOpButtons[(size_t) index]);
+        }
+
+        sliceOpButtons[0].onClick = [this] { applySliceOp (0); };
+        sliceOpButtons[1].onClick = [this] { applySliceOp (1); };
+        sliceOpButtons[2].onClick = [this] { applySliceOp (2); };
+        sliceOpButtons[3].onClick = [this] { applySliceOp (3); };
+
+        // ------------------------------------------------------------------
+        // Vintage sampler model
+        // ------------------------------------------------------------------
+        modelBox.addItemList (vintageModelNames(), 1);
+        modelBox.setSelectedId (1, juce::dontSendNotification);
+        modelBoxAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+            processor.parameters, "samplerModel", modelBox);
+        modelBox.onChange = [this] { refresh(); };
+        addAndMakeVisible (modelBox);
+
+        styleKnob (vintageKnob);
+        vintageKnob.setRange (0.0, 100.0, 1.0);
+        vintageKnob.setNumDecimalPlacesToDisplay (0);
+        addAndMakeVisible (vintageKnob);
+        vintageAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+            processor.parameters, "vintageAmount", vintageKnob);
+        styleCaption (vintageLabel, "CHARACTER", 8.2f);
+        vintageLabel.setJustificationType (juce::Justification::centred);
+        addAndMakeVisible (vintageLabel);
+
+        printModelButton.setButtonText ("PRINT TO BREAK");
+        printModelButton.onClick = [this]
+        {
+            if (processor.printVintageModelToSample())
+            {
+                editor.selectedSlice = 0;
+                editor.waveform.setSelectedSlice (0);
+                editor.refreshAll();
+                refresh();
+                editor.setStatus ("MODEL  /  PRINTED INTO NEW BREAK");
+            }
+            else
+            {
+                editor.setStatus ("MODEL  /  SELECT A MODEL AND RAISE CHARACTER");
+            }
+        };
+        addAndMakeVisible (printModelButton);
+
+        modelNote.setFont (monoFont (7.8f));
+        modelNote.setJustificationType (juce::Justification::topLeft);
+        addAndMakeVisible (modelNote);
+
+        // ------------------------------------------------------------------
+        // Sub bass
+        // ------------------------------------------------------------------
+        bassEnable.setButtonText ("SUB BASS");
+        bassEnable.setClickingTogglesState (true);
+        bassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+            processor.parameters, "bassEnabled", bassEnable);
+        addAndMakeVisible (bassEnable);
+
+        for (int note = 21; note <= 48; ++note)
+            bassRootBox.addItem (juce::MidiMessage::getMidiNoteName (note, true, true, 4), note - 20);
+
+        bassRootBox.onChange = [this]
+        {
+            if (updating)
+                return;
+
+            setParameter ("bassRoot", (float) (bassRootBox.getSelectedId() + 20));
+        };
+        addAndMakeVisible (bassRootBox);
+
+        bassWaveBox.addItemList (bassWaveNames(), 1);
+        bassWaveBox.onChange = [this]
+        {
+            if (! updating)
+                setParameter ("bassWave", (float) (bassWaveBox.getSelectedId() - 1));
+        };
+        addAndMakeVisible (bassWaveBox);
+
+        bassPatternBox.addItemList (bassPatternNames(), 1);
+        bassPatternBox.onChange = [this]
+        {
+            if (! updating)
+                setParameter ("bassPattern", (float) (bassPatternBox.getSelectedId() - 1));
+        };
+        addAndMakeVisible (bassPatternBox);
+
+        styleCaption (rootLabel, "ROOT", 7.8f);
+        styleCaption (waveLabel, "WAVE", 7.8f);
+        styleCaption (patternLabel, "PATTERN", 7.8f);
+        addAndMakeVisible (rootLabel);
+        addAndMakeVisible (waveLabel);
+        addAndMakeVisible (patternLabel);
+
+        static const std::array<const char*, 4> bassKnobIds { "bassCutoff", "bassDrive", "bassGlide", "bassLevel" };
+        static const std::array<const char*, 4> bassKnobNames { "CUTOFF", "DRIVE", "GLIDE", "LEVEL" };
+
+        for (int index = 0; index < 4; ++index)
+        {
+            auto& knob = bassKnobs[(size_t) index];
+            styleKnob (knob);
+            addAndMakeVisible (knob);
+            bassKnobAttachments[(size_t) index] =
+                std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+                    processor.parameters, bassKnobIds[(size_t) index], knob);
+            styleCaption (bassKnobLabels[(size_t) index], bassKnobNames[(size_t) index], 7.8f);
+            bassKnobLabels[(size_t) index].setJustificationType (juce::Justification::centred);
+            addAndMakeVisible (bassKnobLabels[(size_t) index]);
+        }
+
+        newBassButton.setButtonText ("NEW BASS");
+        newBassButton.onClick = [this]
+        {
+            juce::Random random;
+            setParameter ("bassSeed", (float) (1 + random.nextInt (9998)));
+            refresh();
+        };
+        addAndMakeVisible (newBassButton);
+
+        bassReadout.setFont (monoFont (7.8f));
+        bassReadout.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (bassReadout);
+    }
+
+    void refresh()
+    {
+        updating = true;
+        auto& song = processor.getSongModel();
+
+        static constexpr std::array<int, 4> lengths { 4, 8, 12, 16 };
+        auto lengthSelection = 2;
+
+        for (int index = 0; index < 4; ++index)
+            if (lengths[(size_t) index] == song.getLength())
+                lengthSelection = index + 1;
+
+        lengthBox.setSelectedId (lengthSelection, juce::dontSendNotification);
+
+        for (int index = 0; index < SongModel::maxSections; ++index)
+        {
+            sectionPatterns[(size_t) index].setSelectedId (song.getSectionPattern (index) + 1,
+                                                           juce::dontSendNotification);
+            static constexpr std::array<int, 4> barValues { 1, 2, 4, 8 };
+            auto barSelection = 2;
+
+            for (int b = 0; b < 4; ++b)
+                if (barValues[(size_t) b] == song.getSectionBars (index))
+                    barSelection = b + 1;
+
+            sectionBars[(size_t) index].setSelectedId (barSelection, juce::dontSendNotification);
+        }
+
+        selectedSection = juce::jlimit (0, SongModel::maxSections - 1, selectedSection);
+        sectionEditorLabel.setText ("SECTION " + juce::String (selectedSection + 1).paddedLeft ('0', 2),
+                                    juce::dontSendNotification);
+        sectionBassBox.setSelectedId (song.getSectionBassPattern (selectedSection) + 2,
+                                      juce::dontSendNotification);
+
+        static constexpr std::array<int, 7> transposeValues { -12, -7, -5, 0, 5, 7, 12 };
+        const auto transpose = song.getSectionBassTranspose (selectedSection);
+        auto transposeSelection = 4;
+
+        for (int index = 0; index < 7; ++index)
+            if (transposeValues[(size_t) index] == transpose)
+                transposeSelection = index + 1;
+
+        sectionTransposeBox.setSelectedId (transposeSelection, juce::dontSendNotification);
+        sectionBreakButton.setToggleState (song.isSectionBreakOn (selectedSection), juce::dontSendNotification);
+        sectionBassOnButton.setToggleState (song.isSectionBassOn (selectedSection), juce::dontSendNotification);
+
+        const auto hasSample = processor.getSample() != nullptr;
+        const auto chainLength = processor.getSliceChainLength();
+        chainCursor = juce::jlimit (0, juce::jmax (0, chainLength - 1), chainCursor);
+        chainSummary.setText (hasSample ? "CHAIN  " + juce::String (chainLength) + " STEPS  /  "
+                                              + processor.getSliceChainSummary()
+                                        : "LOAD A BREAK TO BUILD A SLICE CHAIN",
+                              juce::dontSendNotification);
+        chainSelected.setText (hasSample ? "CURSOR  " + juce::String (chainCursor + 1).paddedLeft ('0', 2)
+                                              + "  /  SLICE  "
+                                              + juce::String (juce::jmax (0, processor.getSliceChainEntry (chainCursor)) + 1)
+                                                    .paddedLeft ('0', 2)
+                                        : "NO SAMPLE",
+                              juce::dontSendNotification);
+
+        const auto model = (int) processor.parameters.getRawParameterValue ("samplerModel")->load();
+        modelNote.setText (juce::String (vintageProfile (model).note) + "  /  "
+                               + juce::String (vintageProfile (model).bits, 0) + "-BIT  /  "
+                               + juce::String (vintageProfile (model).sampleRateHz / 1000.0f, 1) + " kHz",
+                           juce::dontSendNotification);
+        printModelButton.setEnabled (hasSample && model > 0);
+
+        const auto root = (int) processor.parameters.getRawParameterValue ("bassRoot")->load();
+        bassRootBox.setSelectedId (juce::jlimit (1, 28, root - 20), juce::dontSendNotification);
+        bassWaveBox.setSelectedId ((int) processor.parameters.getRawParameterValue ("bassWave")->load() + 1,
+                                   juce::dontSendNotification);
+        bassPatternBox.setSelectedId ((int) processor.parameters.getRawParameterValue ("bassPattern")->load() + 1,
+                                      juce::dontSendNotification);
+
+        juce::StringArray preview;
+
+        for (int step = 0; step < 16; ++step)
+        {
+            const auto semitone = processor.getBassPatternSemitone (step);
+            preview.add (semitone < 0 ? "--" : juce::String (semitone));
+        }
+
+        bassReadout.setText ("ROOT " + juce::MidiMessage::getMidiNoteName (root, true, true, 4)
+                                 + "   /   " + preview.joinIntoString (" "),
+                             juce::dontSendNotification);
+
+        for (auto& button : chainButtons)
+            button.setEnabled (hasSample);
+
+        for (auto& button : sliceOpButtons)
+            button.setEnabled (hasSample && chainLength > 0);
+
+        updating = false;
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto palette = paletteFor (*this);
+        const auto scale = editor.uiScale;
+        drawPanel (g, getLocalBounds().toFloat(), palette.panel.withAlpha (0.55f), palette.grid, 6.0f);
+
+        drawSectionLabel (g, "07 / JUNGLE STATION", "SONG, SLICE CHAIN, MODEL & SUB",
+                          "Build the arrangement, re-order slices, print a classic sampler and add jungle sub bass.",
+                          getLocalBounds().toFloat().reduced (16.0f).removeFromTop (50.0f),
+                          palette, scale);
+
+        drawPanel (g, songCardArea, palette.panel, palette.grid, 6.0f);
+        drawPanel (g, sliceCardArea, palette.panel, palette.grid, 6.0f);
+        drawPanel (g, modelCardArea, palette.panel, palette.grid, 6.0f);
+        drawPanel (g, bassCardArea, palette.panel, palette.grid, 6.0f);
+
+        const auto heading = [&] (const juce::String& text, juce::Rectangle<float> area)
+        {
+            g.setColour (palette.muted);
+            g.setFont (monoFont (8.4f * scale, juce::Font::bold));
+            g.drawText (text, area.toNearestInt(), juce::Justification::centredLeft, false);
+        };
+
+        heading ("SONG ARRANGER  /  16 SECTIONS", songCardArea.reduced (14.0f, 8.0f).removeFromTop (14.0f));
+        heading ("SLICE WORKBENCH", sliceCardArea.reduced (14.0f, 8.0f).removeFromTop (14.0f));
+        heading ("VINTAGE SAMPLER MODELS", modelCardArea.reduced (14.0f, 8.0f).removeFromTop (14.0f));
+        heading ("SUB BASS  /  JUNGLE LOW END", bassCardArea.reduced (14.0f, 8.0f).removeFromTop (14.0f));
+
+        g.setColour (palette.muted.withAlpha (0.7f));
+        g.setFont (monoFont (6.4f * scale, juce::Font::bold));
+
+        for (int index = 0; index < SongModel::maxSections; ++index)
+        {
+            const auto& box = sectionPatterns[(size_t) index];
+            g.drawText ("S" + juce::String (index + 1).paddedLeft ('0', 2),
+                        box.getX(), box.getY() - juce::roundToInt (10.0f * scale),
+                        box.getWidth(), juce::roundToInt (9.0f * scale),
+                        juce::Justification::centred, false);
+        }
+
+        if (sectionStripArea.getWidth() > 0.0f)
+        {
+            const auto columnWidth = sectionStripArea.getWidth() / (float) SongModel::maxSections;
+            auto selectedColumn = juce::Rectangle<float> (
+                sectionStripArea.getX() + columnWidth * (float) selectedSection,
+                sectionStripArea.getY(), columnWidth, sectionStripArea.getHeight());
+            g.setColour (palette.accent.withAlpha (0.85f));
+            g.drawRoundedRectangle (selectedColumn.reduced (1.5f), 3.0f, 1.4f);
+
+            for (int index = 0; index < SongModel::maxSections; ++index)
+            {
+                const auto centre = sectionStripArea.getX() + columnWidth * ((float) index + 0.5f);
+                const auto y = sectionStripArea.getBottom() - 8.0f;
+                const auto breakOn = processor.getSongModel().isSectionBreakOn (index);
+                const auto bassOn = processor.getSongModel().isSectionBassOn (index);
+                g.setColour (breakOn ? palette.accent : palette.grid);
+                g.fillRoundedRectangle (centre - 8.0f, y, 6.0f, 5.0f, 1.0f);
+                g.setColour (bassOn ? palette.secondary : palette.grid);
+                g.fillRoundedRectangle (centre + 2.0f, y, 6.0f, 5.0f, 1.0f);
+            }
+        }
+
+        // Arrangement bar strip.
+        const auto& song = processor.getSongModel();
+        const auto totalBars = juce::jmax (1, song.getTotalBars());
+        const auto activeSection = processor.getActiveSongSection();
+        auto strip = arrangementStripArea;
+        g.setColour (palette.grid.withAlpha (0.5f));
+        g.drawRoundedRectangle (strip, 3.0f, 1.0f);
+        auto x = strip.getX();
+        const auto active = processor.isSongMode() && processor.isTransportRunning();
+
+        for (int index = 0; index < song.getLength(); ++index)
+        {
+            const auto width = strip.getWidth() * (float) song.getSectionBars (index) / (float) totalBars;
+            auto block = juce::Rectangle<float> (x, strip.getY(), juce::jmax (2.0f, width - 1.5f), strip.getHeight());
+            const auto isActive = active && index == activeSection;
+            g.setColour (isActive ? palette.accent.withAlpha (0.75f)
+                                  : palette.secondary.withAlpha (index % 2 == 0 ? 0.24f : 0.14f));
+            g.fillRoundedRectangle (block.reduced (0.5f), 2.0f);
+            g.setColour (palette.text.withAlpha (0.75f));
+            g.setFont (monoFont (6.8f * scale, juce::Font::bold));
+            g.drawText (juce::String (song.getSectionPattern (index) + 1).paddedLeft ('0', 2),
+                        block.toNearestInt(), juce::Justification::centred, false);
+            x += width;
+        }
+
+        g.setColour (palette.muted);
+        g.setFont (monoFont (7.2f * scale, juce::Font::bold));
+        g.drawText ("SONG LENGTH", juce::Rectangle<int> (lengthBox.getX() - juce::roundToInt (82.0f * scale),
+                                                          lengthBox.getY(), juce::roundToInt (78.0f * scale),
+                                                          lengthBox.getHeight()),
+                    juce::Justification::centredRight, false);
+
+        // Bass step preview.
+        const auto previewArea = bassPreviewArea;
+        const auto cellWidth = previewArea.getWidth() / 16.0f;
+
+        for (int step = 0; step < 16; ++step)
+        {
+            const auto semitone = processor.getBassPatternSemitone (step);
+            auto cell = juce::Rectangle<float> (previewArea.getX() + cellWidth * (float) step,
+                                                previewArea.getY(), cellWidth - 2.0f, previewArea.getHeight());
+            g.setColour (palette.grid.withAlpha (0.5f));
+            g.fillRoundedRectangle (cell, 1.5f);
+
+            if (semitone >= 0)
+            {
+                const auto height = juce::jlimit (0.18f, 1.0f, 0.16f + (float) semitone / 24.0f);
+                auto bar = cell.withTrimmedTop (cell.getHeight() * (1.0f - height));
+                g.setColour (palette.secondary.withAlpha (0.85f));
+                g.fillRoundedRectangle (bar, 1.5f);
+            }
+        }
+
+        // Song playhead note.
+        if (active)
+        {
+            g.setColour (palette.accent);
+            g.setFont (monoFont (7.6f * scale, juce::Font::bold));
+            g.drawText ("PLAYING SECTION " + juce::String (activeSection + 1).paddedLeft ('0', 2),
+                        songCardArea.reduced (14.0f, 8.0f).removeFromBottom (12.0f).toNearestInt(),
+                        juce::Justification::centredRight, false);
+        }
+    }
+
+    void mouseDown (const juce::MouseEvent& event) override
+    {
+        if (! sectionStripArea.contains (event.position))
+            return;
+
+        const auto columnWidth = sectionStripArea.getWidth() / (float) SongModel::maxSections;
+        const auto index = (int) ((event.position.x - sectionStripArea.getX()) / juce::jmax (1.0f, columnWidth));
+        selectedSection = juce::jlimit (0, SongModel::maxSections - 1, index);
+        refresh();
+    }
+
+    void resized() override
+    {
+        const auto scale = editor.uiScale;
+        auto area = getLocalBounds().reduced (juce::roundToInt (16.0f * scale));
+        area.removeFromTop (juce::roundToInt (58.0f * scale));
+
+        auto songCard = area.removeFromTop (juce::roundToInt (202.0f * scale));
+        songCardArea = songCard.toFloat();
+        auto songInner = songCard.reduced (juce::roundToInt (14.0f * scale),
+                                           juce::roundToInt (22.0f * scale));
+
+        auto controls = songInner.removeFromTop (juce::roundToInt (26.0f * scale));
+        songModeButton.setBounds (controls.removeFromLeft (juce::roundToInt (94.0f * scale)).reduced (2));
+        controls.removeFromLeft (juce::roundToInt (82.0f * scale));
+        lengthBox.setBounds (controls.removeFromLeft (juce::roundToInt (64.0f * scale)).reduced (2));
+        controls.removeFromLeft (juce::roundToInt (10.0f * scale));
+        autoArrangeButton.setBounds (controls.removeFromLeft (juce::roundToInt (104.0f * scale)).reduced (2));
+        controls.removeFromLeft (juce::roundToInt (6.0f * scale));
+        clearSongButton.setBounds (controls.removeFromLeft (juce::roundToInt (72.0f * scale)).reduced (2));
+        controls.removeFromLeft (juce::roundToInt (6.0f * scale));
+        renderSongButton.setBounds (controls.removeFromLeft (juce::roundToInt (108.0f * scale)).reduced (2));
+        controls.removeFromLeft (juce::roundToInt (18.0f * scale));
+        sectionEditorLabel.setBounds (controls.removeFromLeft (juce::roundToInt (74.0f * scale)));
+        controls.removeFromLeft (juce::roundToInt (4.0f * scale));
+        sectionBassBox.setBounds (controls.removeFromLeft (juce::roundToInt (148.0f * scale)).reduced (2));
+        controls.removeFromLeft (juce::roundToInt (4.0f * scale));
+        transposeLabel.setBounds (controls.removeFromLeft (juce::roundToInt (38.0f * scale)));
+        controls.removeFromLeft (juce::roundToInt (2.0f * scale));
+        sectionTransposeBox.setBounds (controls.removeFromLeft (juce::roundToInt (64.0f * scale)).reduced (2));
+        controls.removeFromLeft (juce::roundToInt (6.0f * scale));
+        sectionBreakButton.setBounds (controls.removeFromLeft (juce::roundToInt (72.0f * scale)).reduced (2));
+        controls.removeFromLeft (juce::roundToInt (4.0f * scale));
+        sectionBassOnButton.setBounds (controls.removeFromLeft (juce::roundToInt (62.0f * scale)).reduced (2));
+
+        songInner.removeFromTop (juce::roundToInt (8.0f * scale));
+
+        auto sections = songInner.removeFromTop (juce::roundToInt (72.0f * scale));
+        sectionStripArea = sections.toFloat();
+        const auto columnWidth = sections.getWidth() / (float) SongModel::maxSections;
+
+        for (int index = 0; index < SongModel::maxSections; ++index)
+        {
+            auto column = juce::Rectangle<int> (
+                sections.getX() + juce::roundToInt ((float) index * columnWidth),
+                sections.getY(), juce::roundToInt (columnWidth), sections.getHeight()).reduced (2, 0);
+
+            auto header = column.removeFromTop (juce::roundToInt (10.0f * scale));
+            juce::ignoreUnused (header);
+            sectionPatterns[(size_t) index].setBounds (column.removeFromTop (juce::roundToInt (26.0f * scale)));
+            column.removeFromTop (juce::roundToInt (3.0f * scale));
+            sectionBars[(size_t) index].setBounds (column.removeFromTop (juce::roundToInt (24.0f * scale)));
+        }
+
+        songInner.removeFromTop (juce::roundToInt (4.0f * scale));
+        arrangementStripArea = songInner.removeFromTop (juce::roundToInt (30.0f * scale)).toFloat();
+
+        area.removeFromTop (juce::roundToInt (10.0f * scale));
+        const auto totalWidth = area.getWidth();
+        const auto sliceWidth = juce::roundToInt ((float) totalWidth * 0.345f);
+        const auto modelWidth = juce::roundToInt ((float) totalWidth * 0.255f);
+        const auto bassWidth = totalWidth - sliceWidth - modelWidth - juce::roundToInt (20.0f * scale);
+
+        auto sliceCard = area.removeFromLeft (sliceWidth);
+        sliceCardArea = sliceCard.toFloat();
+        area.removeFromLeft (juce::roundToInt (10.0f * scale));
+        auto modelCard = area.removeFromLeft (modelWidth);
+        modelCardArea = modelCard.toFloat();
+        area.removeFromLeft (juce::roundToInt (10.0f * scale));
+        auto bassCard = area.removeFromLeft (bassWidth);
+        bassCardArea = bassCard.toFloat();
+
+        auto sliceInner = sliceCard.reduced (juce::roundToInt (12.0f * scale),
+                                             juce::roundToInt (10.0f * scale));
+        sliceInner.removeFromTop (juce::roundToInt (22.0f * scale));
+        chainSummary.setBounds (sliceInner.removeFromTop (juce::roundToInt (28.0f * scale)));
+        sliceInner.removeFromTop (juce::roundToInt (6.0f * scale));
+        const auto chainButtonWidth = sliceInner.getWidth() / 4;
+        auto chainRow1 = sliceInner.removeFromTop (juce::roundToInt (26.0f * scale));
+
+        for (int index = 0; index < 4; ++index)
+            chainButtons[(size_t) index].setBounds (chainRow1.removeFromLeft (chainButtonWidth).reduced (2));
+
+        sliceInner.removeFromTop (juce::roundToInt (5.0f * scale));
+        auto chainRow2 = sliceInner.removeFromTop (juce::roundToInt (26.0f * scale));
+
+        for (int index = 0; index < 4; ++index)
+            chainButtons[(size_t) (index + 4)].setBounds (chainRow2.removeFromLeft (chainButtonWidth).reduced (2));
+
+        sliceInner.removeFromTop (juce::roundToInt (8.0f * scale));
+        chainSelected.setBounds (sliceInner.removeFromTop (juce::roundToInt (16.0f * scale)));
+        sliceInner.removeFromTop (juce::roundToInt (10.0f * scale));
+        auto sliceOpsRow = sliceInner.removeFromTop (juce::roundToInt (24.0f * scale));
+        const auto sliceOpWidth = sliceOpsRow.getWidth() / 4;
+
+        for (int index = 0; index < 4; ++index)
+            sliceOpButtons[(size_t) index].setBounds (sliceOpsRow.removeFromLeft (sliceOpWidth).reduced (2));
+
+        auto modelInner = modelCard.reduced (juce::roundToInt (12.0f * scale),
+                                             juce::roundToInt (10.0f * scale));
+        modelInner.removeFromTop (juce::roundToInt (22.0f * scale));
+        modelBox.setBounds (modelInner.removeFromTop (juce::roundToInt (26.0f * scale)));
+        modelInner.removeFromTop (juce::roundToInt (4.0f * scale));
+        modelNote.setBounds (modelInner.removeFromTop (juce::roundToInt (34.0f * scale)));
+
+        auto modelControls = modelInner.removeFromTop (juce::roundToInt (108.0f * scale));
+        auto knobCell = modelControls.removeFromLeft (juce::roundToInt (96.0f * scale));
+        vintageLabel.setBounds (knobCell.removeFromTop (juce::roundToInt (13.0f * scale)));
+        vintageKnob.setBounds (knobCell);
+        modelControls.removeFromLeft (juce::roundToInt (8.0f * scale));
+        printModelButton.setBounds (modelControls.withSizeKeepingCentre (
+            juce::roundToInt (124.0f * scale), juce::roundToInt (30.0f * scale)));
+
+        auto bassInner = bassCard.reduced (juce::roundToInt (12.0f * scale),
+                                           juce::roundToInt (10.0f * scale));
+        bassInner.removeFromTop (juce::roundToInt (22.0f * scale));
+        auto bassTop = bassInner.removeFromTop (juce::roundToInt (25.0f * scale));
+        bassEnable.setBounds (bassTop.removeFromRight (juce::roundToInt (82.0f * scale)).reduced (2));
+        bassInner.removeFromTop (juce::roundToInt (2.0f * scale));
+
+        auto selectorRow = bassInner.removeFromTop (juce::roundToInt (42.0f * scale));
+        auto selectorTop = selectorRow.removeFromTop (juce::roundToInt (11.0f * scale));
+        const auto third = selectorRow.getWidth() / 3;
+        rootLabel.setBounds (selectorTop.removeFromLeft (third));
+        waveLabel.setBounds (selectorTop.removeFromLeft (third));
+        patternLabel.setBounds (selectorTop);
+        bassRootBox.setBounds (selectorRow.removeFromLeft (third).reduced (2, 0));
+        bassWaveBox.setBounds (selectorRow.removeFromLeft (third).reduced (2, 0));
+        bassPatternBox.setBounds (selectorRow.reduced (2, 0));
+
+        bassInner.removeFromTop (juce::roundToInt (4.0f * scale));
+
+        auto knobsArea = bassInner.removeFromTop (juce::roundToInt (82.0f * scale));
+        const auto knobWidth = knobsArea.getWidth() / 4;
+
+        for (int index = 0; index < 4; ++index)
+        {
+            auto cell = knobsArea.removeFromLeft (knobWidth);
+            bassKnobLabels[(size_t) index].setBounds (cell.removeFromTop (juce::roundToInt (12.0f * scale)));
+            bassKnobs[(size_t) index].setBounds (cell);
+        }
+
+        bassInner.removeFromTop (juce::roundToInt (3.0f * scale));
+        auto bassFooter = bassInner.removeFromTop (juce::roundToInt (25.0f * scale));
+        newBassButton.setBounds (bassFooter.removeFromLeft (juce::roundToInt (86.0f * scale)).reduced (2));
+        bassFooter.removeFromLeft (juce::roundToInt (6.0f * scale));
+        bassReadout.setBounds (bassFooter);
+        bassInner.removeFromTop (juce::roundToInt (2.0f * scale));
+        bassPreviewArea = bassInner.removeFromTop (juce::roundToInt (24.0f * scale)).toFloat();
+    }
+
+private:
+    void setParameter (const char* id, float value)
+    {
+        if (auto* parameter = processor.parameters.getParameter (id))
+            parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+    }
+
+    void applySliceOp (int operation)
+    {
+        const auto sample = processor.getSample();
+        const auto sliceIndex = processor.getSliceChainEntry (chainCursor);
+
+        if (sample == nullptr || ! juce::isPositiveAndBelow (sliceIndex, sample->numSlices()))
+            return;
+
+        auto slice = sample->slices[(size_t) sliceIndex];
+
+        switch (operation)
+        {
+            case 0: slice.reverse = ! slice.reverse; break;
+            case 1: slice.pitch = juce::jlimit (-24.0f, 24.0f, slice.pitch - 12.0f); break;
+            case 2: slice.pitch = juce::jlimit (-24.0f, 24.0f, slice.pitch + 12.0f); break;
+            case 3: slice.mute = ! slice.mute; break;
+            default: break;
+        }
+
+        processor.updateSlice (sliceIndex, slice);
+        editor.refreshAll();
+        refresh();
+        editor.setStatus ("SLICE " + juce::String (sliceIndex + 1) + "  /  OPERATION APPLIED");
+    }
+
+    ACNABreaksAudioProcessorEditor& editor;
+    ACNABreaksAudioProcessor& processor;
+
+    juce::TextButton songModeButton { "SONG MODE" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> songModeAttachment;
+    juce::ComboBox lengthBox;
+    juce::TextButton autoArrangeButton { "AUTO ARRANGE" }, clearSongButton { "CLEAR" },
+                     renderSongButton { "RENDER SONG" };
+    std::array<juce::ComboBox, SongModel::maxSections> sectionPatterns;
+    std::array<juce::ComboBox, SongModel::maxSections> sectionBars;
+
+    juce::Label sectionEditorLabel;
+    juce::Label transposeLabel;
+    juce::ComboBox sectionBassBox, sectionTransposeBox;
+    juce::TextButton sectionBreakButton { "BREAKS" }, sectionBassOnButton { "BASS" };
+    int selectedSection = 0;
+    juce::Rectangle<float> sectionStripArea;
+
+    std::array<juce::TextButton, 8> chainButtons;
+    std::array<juce::TextButton, 4> sliceOpButtons;
+    juce::Label chainSummary, chainSelected;
+    int chainCursor = 0;
+
+    juce::ComboBox modelBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modelBoxAttachment;
+    juce::Slider vintageKnob;
+    juce::Label vintageLabel;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> vintageAttachment;
+    juce::TextButton printModelButton { "PRINT TO BREAK" };
+    juce::Label modelNote;
+
+    juce::TextButton bassEnable { "SUB BASS" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bassAttachment;
+    juce::ComboBox bassRootBox, bassWaveBox, bassPatternBox;
+    juce::Label rootLabel, waveLabel, patternLabel, bassReadout;
+    std::array<juce::Slider, 4> bassKnobs;
+    std::array<juce::Label, 4> bassKnobLabels;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4> bassKnobAttachments;
+    juce::TextButton newBassButton { "NEW BASS" };
+
+    juce::Rectangle<float> songCardArea, sliceCardArea, modelCardArea, bassCardArea,
+                           arrangementStripArea, bassPreviewArea;
+    bool updating = false;
+};
+
+//==============================================================================
 ACNABreaksAudioProcessorEditor::ACNABreaksAudioProcessorEditor (ACNABreaksAudioProcessor& p)
     : AudioProcessorEditor (&p), processor (p), waveform (p)
 {
@@ -2078,13 +2886,15 @@ ACNABreaksAudioProcessorEditor::ACNABreaksAudioProcessorEditor (ACNABreaksAudioP
     mutatePage = std::make_unique<MutatePage> (*this);
     performPage = std::make_unique<PerformPage> (*this);
     fxPage = std::make_unique<FxPage> (*this);
+    songPage = std::make_unique<SongPage> (*this);
 
     for (auto* page : { static_cast<juce::Component*> (samplePage.get()),
                         static_cast<juce::Component*> (trackerPage.get()),
                         static_cast<juce::Component*> (tapePage.get()),
                         static_cast<juce::Component*> (mutatePage.get()),
                         static_cast<juce::Component*> (performPage.get()),
-                        static_cast<juce::Component*> (fxPage.get()) })
+                        static_cast<juce::Component*> (fxPage.get()),
+                        static_cast<juce::Component*> (songPage.get()) })
         addAndMakeVisible (*page);
 
     waveform.onSliceSelected = [this] (int index)
@@ -2103,25 +2913,24 @@ ACNABreaksAudioProcessorEditor::ACNABreaksAudioProcessorEditor (ACNABreaksAudioP
 
     addAndMakeVisible (waveform);
 
-    logo.setText ("B", juce::dontSendNotification);
-    logo.setJustificationType (juce::Justification::centred);
-    logo.setColour (juce::Label::textColourId, lookAndFeel.getPalette().accent);
+    logo.setText ({}, juce::dontSendNotification);
+    logo.setVisible (false);
     addAndMakeVisible (logo);
 
-    brand.setText ("ACNA AUDIO", juce::dontSendNotification);
-    brand.setJustificationType (juce::Justification::centredLeft);
+    brand.setText ({}, juce::dontSendNotification);
+    brand.setVisible (false);
     addAndMakeVisible (brand);
 
     wordmark.setText ("ACNA BREAKS", juce::dontSendNotification);
     wordmark.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (wordmark);
 
-    subtitle.setText ("BREAK MANIPULATION WORKSTATION  //  SAMPLER / TRACKER / TAPE / MUTATION / FX",
+    subtitle.setText ("BREAK MANIPULATION WORKSTATION  //  SAMPLER / TRACKER / TAPE / SONG / BASS  /  FX",
                       juce::dontSendNotification);
     subtitle.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (subtitle);
 
-    version.setText ("V0.6.0", juce::dontSendNotification);
+    version.setText ("V0.7.1", juce::dontSendNotification);
     version.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (version);
 
@@ -2149,12 +2958,12 @@ ACNABreaksAudioProcessorEditor::ACNABreaksAudioProcessorEditor (ACNABreaksAudioP
     statusReadout.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (statusReadout);
 
-    footerLeft.setText ("ACNA BREAKS  /  BREAK DNA ENGINE  /  6 LANES  /  8 PATTERNS",
+    footerLeft.setText ("ACNA BREAKS  /  BREAK DNA ENGINE  /  6 LANES  /  8 PATTERNS  /  SONG ARRANGER",
                         juce::dontSendNotification);
     footerLeft.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (footerLeft);
 
-    footerRight.setText ("SAMPLER / TRACKER / TAPE / MUTATION / PERFORMANCE / FX",
+    footerRight.setText ("SAMPLER / TRACKER / TAPE / MUTATION / PERFORMANCE / SONG / BASS / FX",
                          juce::dontSendNotification);
     footerRight.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (footerRight);
@@ -2244,11 +3053,11 @@ ACNABreaksAudioProcessorEditor::ACNABreaksAudioProcessorEditor (ACNABreaksAudioP
     };
     panicButton.onClick = [this] { panic(); };
 
-    static const std::array<const char*, 6> tabNames {
-        "01 SAMPLE", "02 TRACKER", "03 TAPE", "04 MUTATE", "05 PERFORM", "06 FX"
+    static const std::array<const char*, 7> tabNames {
+        "01 SAMPLE", "02 TRACKER", "03 TAPE", "04 MUTATE", "05 PERFORM", "06 FX", "07 JUNGLE"
     };
 
-    for (int index = 0; index < 6; ++index)
+    for (int index = 0; index < 7; ++index)
     {
         pageTabs[(size_t) index].setButtonText (tabNames[(size_t) index]);
         styleTab (pageTabs[(size_t) index]);
@@ -2309,11 +3118,33 @@ void ACNABreaksAudioProcessorEditor::updatePalette()
 {
     const auto index = (int) processor.parameters.getRawParameterValue ("palette")->load();
 
-    if (index == paletteIndex)
-        return;
+    if (brandModeActive)
+    {
+        if (paramPaletteSeen < 0)
+            paramPaletteSeen = index;
+        else if (index != paramPaletteSeen)
+        {
+            brandModeActive = false;
+            paletteIndex = -1;
+        }
+    }
 
-    paletteIndex = index;
-    lookAndFeel.setPalette (index);
+    if (brandModeActive)
+    {
+        const auto brandMode = static_cast<int> (acna::brandtheme::currentMode);
+        if (appliedBrandMode == brandMode)
+            return;
+        appliedBrandMode = brandMode;
+        lookAndFeel.setBrandMode (acna::brandtheme::currentMode);
+    }
+    else
+    {
+        if (index == paletteIndex)
+            return;
+        paletteIndex = index;
+        lookAndFeel.setPalette (index);
+    }
+
     lookAndFeel.setUiScale (uiScale);
     const auto palette = lookAndFeel.getPalette();
 
@@ -2332,7 +3163,7 @@ void ACNABreaksAudioProcessorEditor::updatePalette()
     detectButton.setColour (juce::TextButton::buttonColourId, palette.raised);
     detectButton.setColour (juce::TextButton::textColourOffId, palette.text);
 
-    for (int tab = 0; tab < 6; ++tab)
+    for (int tab = 0; tab < 7; ++tab)
     {
         pageTabs[(size_t) tab].setColour (juce::TextButton::buttonColourId,
                                           tab == pageIndex ? palette.accent : palette.raised);
@@ -2369,6 +3200,10 @@ void ACNABreaksAudioProcessorEditor::paint (juce::Graphics& g)
     g.drawHorizontalLine ((int) header, 0.0f, width);
     g.setColour (palette.accent);
     g.fillRect (70.0f * scale, 51.0f * scale, 64.0f * scale, 2.0f * scale);
+
+    acna::brand::drawMark (g, juce::Rectangle<float> (24.0f * scale, 14.0f * scale,
+                                                      28.0f * scale, 28.0f * scale),
+                           palette.text, palette.accent);
 
     // Transport strip.
     g.setColour (palette.panel.withAlpha (0.86f));
@@ -2407,7 +3242,8 @@ void ACNABreaksAudioProcessorEditor::paint (juce::Graphics& g)
 void ACNABreaksAudioProcessorEditor::resized()
 {
     if (samplePage == nullptr || trackerPage == nullptr || tapePage == nullptr
-        || mutatePage == nullptr || performPage == nullptr || fxPage == nullptr)
+        || mutatePage == nullptr || performPage == nullptr || fxPage == nullptr
+        || songPage == nullptr)
         return;
 
     const auto width = (float) getWidth();
@@ -2485,9 +3321,9 @@ void ACNABreaksAudioProcessorEditor::resized()
                         juce::roundToInt (width - 24.0f * scale), juce::roundToInt ((float) waveformHeight * scale));
 
     const auto tabsTop = waveformTop + (float) waveformHeight * scale + 8.0f * scale;
-    const auto tabWidth = (float) getWidth() / 6.0f;
+    const auto tabWidth = (float) getWidth() / 7.0f;
 
-    for (int index = 0; index < 6; ++index)
+    for (int index = 0; index < 7; ++index)
         pageTabs[(size_t) index].setBounds (juce::roundToInt ((float) index * tabWidth + 10.0f * scale),
                                             juce::roundToInt (tabsTop),
                                             juce::roundToInt (tabWidth - 18.0f * scale),
@@ -2505,6 +3341,7 @@ void ACNABreaksAudioProcessorEditor::resized()
     mutatePage->setBounds (pageBounds);
     performPage->setBounds (pageBounds);
     fxPage->setBounds (pageBounds);
+    songPage->setBounds (pageBounds);
 
     footerLeft.setBounds (juce::roundToInt (24.0f * scale), juce::roundToInt (height - (float) footerHeight * scale + 8.0f * scale),
                           juce::roundToInt (620.0f * scale), juce::roundToInt (14.0f * scale));
@@ -2516,7 +3353,7 @@ void ACNABreaksAudioProcessorEditor::resized()
 
 void ACNABreaksAudioProcessorEditor::setPage (int index)
 {
-    pageIndex = juce::jlimit (0, 5, index);
+    pageIndex = juce::jlimit (0, 6, index);
     updatePageVisibility();
     repaint();
 
@@ -2530,8 +3367,10 @@ void ACNABreaksAudioProcessorEditor::setPage (int index)
         mutatePage->refreshHistory();
     else if (pageIndex == 4)
         performPage->refresh();
-    else
+    else if (pageIndex == 5)
         fxPage->refresh();
+    else
+        songPage->refresh();
 }
 
 void ACNABreaksAudioProcessorEditor::updatePageVisibility()
@@ -2542,10 +3381,11 @@ void ACNABreaksAudioProcessorEditor::updatePageVisibility()
     mutatePage->setVisible (pageIndex == 3);
     performPage->setVisible (pageIndex == 4);
     fxPage->setVisible (pageIndex == 5);
+    songPage->setVisible (pageIndex == 6);
 
     const auto palette = lookAndFeel.getPalette();
 
-    for (int index = 0; index < 6; ++index)
+    for (int index = 0; index < 7; ++index)
     {
         auto& tab = pageTabs[(size_t) index];
         tab.setToggleState (index == pageIndex, juce::dontSendNotification);
@@ -2558,6 +3398,61 @@ void ACNABreaksAudioProcessorEditor::updatePageVisibility()
 void ACNABreaksAudioProcessorEditor::setStatus (const juce::String& text)
 {
     statusReadout.setText (text, juce::dontSendNotification);
+}
+
+bool ACNABreaksAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
+{
+    if (acna::brandtheme::handleThemeKey (key))
+    {
+        brandModeActive = true;
+        paramPaletteSeen = (int) processor.parameters.getRawParameterValue ("palette")->load();
+        appliedBrandMode = -1;
+        updatePalette();
+        sendLookAndFeelChange();
+        repaint();
+        return true;
+    }
+
+    if (key == juce::KeyPress::spaceKey)
+    {
+        if (processor.isTransportRunning())
+        {
+            processor.stopTransport();
+            runButton.setToggleState (false, juce::dontSendNotification);
+            setStatus ("STOPPED");
+        }
+        else
+        {
+            processor.startSequencer();
+            runButton.setToggleState (true, juce::dontSendNotification);
+            setStatus ("PLAY");
+        }
+
+        return true;
+    }
+
+    const auto character = key.getTextCharacter();
+
+    if (character >= '1' && character <= '7')
+    {
+        setPage (character - '1');
+        return true;
+    }
+
+    if (character == 'r' || character == 'R')
+    {
+        processor.rewindTransport();
+        setStatus ("REWIND");
+        return true;
+    }
+
+    if (character == 'p' || character == 'P')
+    {
+        panic();
+        return true;
+    }
+
+    return false;
 }
 
 void ACNABreaksAudioProcessorEditor::showSpectrumForPreview()
@@ -2577,8 +3472,15 @@ void ACNABreaksAudioProcessorEditor::timerCallback()
     if (processor.isSampleAuditioning())
         sourceReadout.setText ("SOURCE  /  SAMPLE", juce::dontSendNotification);
     else if (processor.isTransportRunning())
-        sourceReadout.setText ("SOURCE  /  PATTERN  " + juce::String (processor.getActivePattern() + 1).paddedLeft ('0', 2),
-                               juce::dontSendNotification);
+    {
+        if (processor.isSongMode())
+            sourceReadout.setText ("SOURCE  /  SONG SEC "
+                                       + juce::String (processor.getActiveSongSection() + 1).paddedLeft ('0', 2),
+                                   juce::dontSendNotification);
+        else
+            sourceReadout.setText ("SOURCE  /  PATTERN  " + juce::String (processor.getActivePattern() + 1).paddedLeft ('0', 2),
+                                   juce::dontSendNotification);
+    }
     else
         sourceReadout.setText ("SOURCE  /  IDLE", juce::dontSendNotification);
 
@@ -2617,6 +3519,8 @@ void ACNABreaksAudioProcessorEditor::timerCallback()
         performPage->refresh();
     else if (pageIndex == 5)
         fxPage->refresh();
+    else if (pageIndex == 6)
+        songPage->repaint();
 }
 
 void ACNABreaksAudioProcessorEditor::refreshAll()
@@ -2722,7 +3626,7 @@ void ACNABreaksAudioProcessorEditor::renderWav (int bars)
 {
     fileChooser = std::make_unique<juce::FileChooser> (
         "Export processed audio",
-        juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("ACNA_BREAKS_Render.wav"),
+        acna::userpaths::renders ("BREAKS").getChildFile ("ACNA_BREAKS_Render.wav"),
         "*.wav");
 
     fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
@@ -2745,7 +3649,7 @@ void ACNABreaksAudioProcessorEditor::renderMidi()
 {
     fileChooser = std::make_unique<juce::FileChooser> (
         "Export MIDI pattern",
-        juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("ACNA_BREAKS_Pattern.mid"),
+        acna::userpaths::exports ("BREAKS").getChildFile ("ACNA_BREAKS_Pattern.mid"),
         "*.mid");
 
     fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
@@ -2768,7 +3672,7 @@ void ACNABreaksAudioProcessorEditor::savePatternFile()
 {
     fileChooser = std::make_unique<juce::FileChooser> (
         "Save ACNA BREAKS pattern",
-        juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("ACNA_BREAKS_Pattern.acnabreaks"),
+        acna::userpaths::presets ("BREAKS").getChildFile ("ACNA_BREAKS_Pattern.acnabreaks"),
         "*.acnabreaks");
 
     fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
@@ -2791,7 +3695,7 @@ void ACNABreaksAudioProcessorEditor::renderSlices()
 {
     fileChooser = std::make_unique<juce::FileChooser> (
         "Choose a folder for exported slices",
-        juce::File::getSpecialLocation (juce::File::userDesktopDirectory),
+        acna::userpaths::exports ("BREAKS"),
         "");
 
     fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
@@ -2821,6 +3725,7 @@ void ACNABreaksAudioProcessorEditor::showExportMenu()
     menu.addItem (7, "RESAMPLE INTO SAMPLER");
     menu.addSeparator();
     menu.addItem (8, "OPEN 05 PERFORM / EXPORT");
+    menu.addItem (10, "SONG  /  FULL ARRANGEMENT WAV");
     menu.addItem (9, "NEW SESSION / CLEAR STATE");
 
     juce::Component::SafePointer<ACNABreaksAudioProcessorEditor> safeThis (this);
@@ -2858,6 +3763,7 @@ void ACNABreaksAudioProcessorEditor::showExportMenu()
                                 case 6: safeThis->renderSlices(); break;
                                 case 7: safeThis->resampleCurrentPattern(); break;
                                 case 8: safeThis->setPage (4); break;
+                                case 10: safeThis->beginFileExport (6, 1); break;
                                 case 9:
                                     if (safeThis->newSessionButton.onClick)
                                         safeThis->newSessionButton.onClick();
@@ -2873,7 +3779,7 @@ void ACNABreaksAudioProcessorEditor::beginFileExport (int kind, int bars)
     {
         fileChooser = std::make_unique<juce::FileChooser> (
             "Export arrangement",
-            juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("ACNA_BREAKS_Arrangement.wav"),
+            acna::userpaths::renders ("BREAKS").getChildFile ("ACNA_BREAKS_Arrangement.wav"),
             "*.wav");
 
         fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
@@ -2894,6 +3800,31 @@ void ACNABreaksAudioProcessorEditor::beginFileExport (int kind, int bars)
 
                                       const auto ok = processor.exportArrangementWav (file, chain, juce::jmax (1, bars));
                                       setStatus (ok ? "ARRANGEMENT EXPORTED" : "EXPORT FAILED");
+                                  });
+
+        return;
+    }
+
+    if (kind == 6)
+    {
+        fileChooser = std::make_unique<juce::FileChooser> (
+            "Export song",
+            acna::userpaths::renders ("BREAKS").getChildFile ("ACNA_BREAKS_Song.wav"),
+            "*.wav");
+
+        fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& chooser)
+                                  {
+                                      auto file = chooser.getResult();
+
+                                      if (file == juce::File { })
+                                          return;
+
+                                      if (! file.hasFileExtension ("wav"))
+                                          file = file.withFileExtension ("wav");
+
+                                      const auto ok = processor.exportSongWav (file);
+                                      setStatus (ok ? "SONG EXPORTED" : "SONG EXPORT FAILED");
                                   });
 
         return;

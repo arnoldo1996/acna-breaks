@@ -1,4 +1,4 @@
-﻿# ACNA BREAKS - build the Windows installer and portable package
+# ACNA BREAKS - build the Windows installer and portable package
 # The installer lets the user choose the VST3 folder and defaults to
 # C:\Program Files\Common Files\VST3.
 #
@@ -17,7 +17,7 @@ param(
     [switch]$SkipBuild,
     [switch]$ZipOnly,
     [switch]$InstallInnoSetup,
-    [string]$Version = "0.6.0"
+    [string]$Version = "0.7.1"
 )
 
 $ErrorActionPreference = "Stop"

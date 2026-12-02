@@ -1,4 +1,4 @@
-﻿# ACNA BREAKS
+# ACNA BREAKS
 
 **ACNA Audio - jungle break sampler, tracker, tape machine, mutation lab and performance station.**
 
@@ -7,7 +7,7 @@ standalone application. It is built around one idea: take a breakbeat, dismantle
 mutate it, reconstruct it, and make it sound like it has lived through several generations
 of sampling.
 
-![ACNA BREAKS - six page overview](docs/acna_breaks_gallery.png)
+![ACNA BREAKS - page overview](docs/acna_breaks_gallery.png)
 
 ![status](https://img.shields.io/badge/status-v0.6-c8ff3d) ![format](https://img.shields.io/badge/format-VST3%20%2B%20Standalone-3fe0d0) ![suite](https://img.shields.io/badge/suite-ACNA%20Audio-ffb020)
 
@@ -15,7 +15,7 @@ of sampling.
 | --- | --- |
 | Product | ACNA BREAKS |
 | Developer | ACNA Audio |
-| Current version | **0.6.0** |
+| Current version | **0.7.1** |
 | Plugin format | VST3 + Standalone |
 | Framework | JUCE 8.0.6 (pinned; local checkout supported) |
 | Language | C++20 |
@@ -33,18 +33,23 @@ of sampling.
 3. Press **PLAY** to hear the starter sequencer beat. The header shows `SOURCE / PATTERN 01`.
 4. Go to **02 TRACKER** for pattern slots, GENERATE / MUTATE / FILL, lane mutes and the note grid.
 5. Use **EXPORT** in the header, or the **EXPORT STATION** on **05 PERFORM**, for WAV, MIDI, drag MIDI, pattern and slice exports.
-6. Use **NEW SESSION** for a clean instrument state.
+6. Open **07 JUNGLE** to build a 16-section song, re-order slices in the workbench, print a classic sampler model and add sub bass.
+7. Use **NEW SESSION** for a clean instrument state.
 
 ---
 
-## The five engines
+## The engines
 
 | Engine | What it does |
 | --- | --- |
 | **SAMPLER** | 64-voice playback, nearest/linear/cubic interpolation, pitch, reverse, loop, envelopes, bit and sample-rate reduction, per-slice gain/pan/pitch. |
+| **VINTAGE MODELS** | Seventeen hardware conversion profiles (SP-1200, MPC60, S950, S1000, SP-12, Emax, Emulator II, EPS, Mirage, SK-1, FZ-1, S-50, DSS-1, Prophet 2000, Fairlight, 8-bit, 12-bit) applied per voice plus a destructive print pass. |
 | **TRACKER** | Eight patterns, six lanes, up to 32 steps per lane, twelve tracker commands, probability, microtiming, retriggers, rolls and ratchets. |
 | **TAPE** | Wow, flutter, tape stop/start, saturation, bias, head bump, tone, hiss, dropouts and stacked generation loss. |
 | **BREAK SEQUENCER** | Six-lane break scheduling, independent lane cycles and rates, swing, sample-accurate triggers and a live playhead. |
+| **SONG ARRANGER** | Sixteen sections with per-section pattern, bar length, bass pattern, bass transpose, break mute and bass mute, host/internal clock follow, active-section readout and full-song WAV render. |
+| **SLICE WORKBENCH** | Ordered slice chain with move/duplicate/delete/shuffle/reverse and a render-to-new-break resample loop. |
+| **SUB BASS** | Four-voice jungle sub with eight 16-step patterns, glide, drive, low-pass and tempo-locked triggering. |
 | **MUTATION** | Break DNA analysis, controlled/structural/rhythmic/destructive generation, full and partial locks, deterministic seeds and a 16-entry history. |
 
 The shared effect and character chain is:
@@ -58,8 +63,8 @@ SAMPLE -> SLICE -> SAMPLER -> TRACKER -> FILTER -> DRIVE -> TAPE
 
 ## Interface
 
-Six pages sit below a persistent waveform and transport, so the break and the playhead
-never disappear.
+Seven pages sit below a persistent waveform and transport, so the break and the playhead
+never disappear. The seventh page, **07 JUNGLE**, is the song and sound-design station.
 
 | Page | Contents |
 | --- | --- |
@@ -69,6 +74,7 @@ never disappear.
 | **04 MUTATE** | DNA profile, mutation mode, intensity, seed, locks and history. |
 | **05 PERFORM** | Eight patterns, chain, macros, fills and the export station. |
 | **06 FX** | Beat repeat, stutter, micro-loop, gate, ring mod, comb, half/double speed, spectral stage and A/B bypass. |
+| **07 JUNGLE** | Song arranger with per-section break/bass dynamics, slice workbench, vintage sampler models, sub bass and full-song render. |
 
 ### Screenshot gallery
 
@@ -79,6 +85,8 @@ never disappear.
 | [![Tape](docs/acna_breaks_tape.png)](docs/acna_breaks_tape.png) | [![Mutate](docs/acna_breaks_mutate.png)](docs/acna_breaks_mutate.png) |
 | **05 PERFORMANCE & EXPORT** | **06 PERFORMANCE FX & SPECTRAL** |
 | [![Perform](docs/acna_breaks_perform.png)](docs/acna_breaks_perform.png) | [![FX](docs/acna_breaks_fx.png)](docs/acna_breaks_fx.png) |
+| **07 JUNGLE STATION** | |
+| [![Jungle station](docs/acna_breaks_jungle.png)](docs/acna_breaks_jungle.png) | |
 
 Spectral view in the sample laboratory:
 
@@ -112,6 +120,8 @@ A freshly loaded break seeds a short starter breakbeat in **PATTERN 01** (kick/s
 
 - Sequencer controls: **02 TRACKER** (pattern slots, generate/mutate/fill, lane controls, event inspector) and **05 PERFORM** (pattern bank, chain, fills, macros).
 - Audio and MIDI exports: the **EXPORT** menu in the header, or the full **EXPORT STATION** at the bottom of **05 PERFORM**.
+- Song arrangement: **07 JUNGLE** (16 sections, per-section pattern/bars, bass pattern, transpose, break/bass mutes, auto arrange, song mode, render song).
+- On **07 JUNGLE**, the slice workbench orders chops into a chain; **RENDER CHAIN** prints the result back into the sampler so the render/resample loop can continue.
 
 ---
 
@@ -127,6 +137,10 @@ A freshly loaded break seeds a short starter breakbeat in **PATTERN 01** (kick/s
 | **TAPE** | Working | Wow/flutter, stop, saturation, bias, head bump, hiss, dropouts, generation loss. |
 | **MUTATION** | Working | Four modes, five locks, deterministic seeds, history and favourites. |
 | **PERFORMANCE** | Working | Pattern slots, chain playback, fills and four working macros. |
+| **SONG ARRANGER** | Working | 16 sections, per-section pattern/bars, bass pattern, transpose, break/bass mutes, song mode, active section and full-song WAV export. |
+| **SLICE WORKBENCH** | Working | Ordered slice chain, move/duplicate/delete/shuffle/reverse, per-slice reverse/half/double/mute and render-to-new-break resampling. |
+| **VINTAGE MODELS** | Working | Seventeen hardware profiles, per-voice conversion and destructive print-to-break. |
+| **SUB BASS** | Working | Four voices, eight 16-step patterns, root, wave, glide, drive, low-pass and tempo-locked triggering. |
 | **TRANSPORT** | Working | Pattern play/stop/rewind, raw-break audition, source readout, tempo/DAW sync and internal BPM. |
 | **SESSION** | Working | NEW SESSION clears sample, patterns, history and parameters to defaults. |
 | **PERFORMANCE FX** | Working | Beat repeat, stutter, micro-loop, gate, ring mod, comb and half/double speed. |
@@ -136,9 +150,9 @@ A freshly loaded break seeds a short starter breakbeat in **PATTERN 01** (kick/s
 | **A/B MONITOR** | Working | Bypass the complete processing chain against the dry sampler path. |
 | **EXPORT** | Working | WAV, arrangement WAV, drag-and-drop MIDI, full pattern file, individual slices, resample. |
 | **STATE** | Working | APVTS, sample metadata, tracker, chain and history round-trip. |
-| **UI** | Working | Suite header, six pages, five palettes, resizable 1200x760 to 3000x1800 vector editor. |
+| **UI** | Working | Suite header, seven pages, five palettes, resizable 1200x760 to 3000x1800 vector editor. |
 | **INSTALLER** | Working | Inno Setup with selectable VST3 folder and portable ZIP script. |
-| **TESTS** | Working | 53-check headless smoke test plus editor PNG renderer. |
+| **TESTS** | Working | 73-check headless smoke test plus editor PNG renderer. |
 
 ### Break DNA
 
@@ -224,7 +238,7 @@ layout snapshots. The README gallery is composed from the files in `docs/`.
 ### Installer and portable package
 
 ```powershell
-.\scripts\package.ps1                  # build Release, then dist\ACNA-BREAKS-Setup-0.6.0.exe
+.\scripts\package.ps1                  # build Release, then dist\ACNA-BREAKS-Setup-0.7.1.exe
 .\scripts\package.ps1 -SkipBuild       # package the existing Release build
 .\scripts\package.ps1 -InstallInnoSetup
 .\scripts\package.ps1 -ZipOnly         # portable zip only
@@ -233,14 +247,14 @@ layout snapshots. The README gallery is composed from the files in `docs/`.
 ### Latest packaged build
 
 ```
-dist\ACNA-BREAKS-Setup-0.6.0.exe          (5.6 MB)
-dist\ACNA-BREAKS-0.6.0-portable.zip       (6.5 MB)
+dist\ACNA-BREAKS-Setup-0.7.1.exe          (8.6 MB)
+dist\ACNA-BREAKS-0.7.1-portable.zip       (8.8 MB)
 ```
 
 Installer SHA256:
 
 ```
-E7B97BD00397BBBE3E02AA03AE1EC91C609ACB8CB5D87EC9FED2622DBD45E430
+97FA3B754BEF60AC501BC0F4CE36EEF516A4BCF41D3705D605A5B1E1766F3B19
 ```
 
 ### Quick local VST3 copy (elevated shell)
@@ -259,15 +273,18 @@ CMakeLists.txt              plugin, standalone, smoke test, editor preview, inst
 README.md                   this file
 Source/
   PluginProcessor.*         APVTS, transport, scheduler, audio path, state, export
-  PluginEditor.*            suite shell, waveform, six pages, export actions
+  PluginEditor.*            suite shell, waveform, seven pages, export actions
   Parameters.*              stable parameter IDs and layout
   dsp/
     BreakSample.*           audio, slices, transient detection, Break DNA
     PerformanceFx.*         beat repeat, stutter, micro-loop, gate, ring, comb, speed
     SamplerEngine.*         64-voice sampler with three interpolation modes
+    SongModel.h             16-section song arrangement with per-section bass and mutes
     SpectralEngine.*        STFT freeze, smear and frequency shift
+    SubBass.*               four-voice jungle sub-bass instrument
     TapeEngine.*            transport, saturation, degradation, tape stop
     TrackerModel.*          pattern bank, generation, mutation, state
+    VintageSampler.h        classic hardware sampler profiles and print pass
   ui/
     Theme.h                 palette struct, lane colours, shared drawing
     LookAndFeel.*           suite look and feel
@@ -275,16 +292,12 @@ Source/
     TrackerGrid.*           six-lane tracker view
 Tests/
   SmokeTest.cpp             headless DSP / DNA / state / export gate
-  EditorPreview.cpp         renders all six pages and the spectrum view to PNG
+  EditorPreview.cpp         renders all seven pages and the spectrum view to PNG
 docs/
   ARCHITECTURE.md           thread model, scheduling, state, extension points
   BREAK_DNA.md              analysis, generation and locks
   SUITE_CONSISTENCY.md      shared ACNA design and engineering language
-  RELEASE_NOTES_0.6.0.md
-  RELEASE_NOTES_0.5.0.md
-  RELEASE_NOTES_0.4.0.md
-  RELEASE_NOTES_0.3.0.md
-  RELEASE_NOTES_0.2.0.md
+  RELEASE_NOTES_0.7.1.md
 scripts/
   build.ps1                 configure + build + test
   package.ps1               Inno Setup installer + portable zip
@@ -320,6 +333,9 @@ installer/
 
 **Global**
 
+- `SPACE` starts and stops the sequencer.
+- `1` to `7` jump to a page.
+- `R` rewinds, `P` panics.
 - `PLAY` starts the internal pattern transport.
 - `STOP` halts the pattern and mutes local playback until PLAY.
 - `REWIND` returns the internal playhead to the start.
@@ -333,15 +349,17 @@ installer/
 
 ## Validation
 
-- `ACNABREAKS_SmokeTest`: **PASS (0 failures)**, 53 checks covering parameters, slicing,
+- `ACNABREAKS_SmokeTest`: **PASS (0 failures)**, 73 checks covering parameters, slicing,
   DNA, generation, starter pattern seeding, tracker events, mutation history, DSP stability,
   performance FX, spectral freeze/shift, time-stretch, whole-break audition, PLAY after
-  audition, STOP/REWIND, A/B bypass, state recall, WAV, MIDI, pattern, slice export and
-  resampling.
+  audition, STOP/REWIND, A/B bypass, state recall, WAV, MIDI, pattern, slice export,
+  resampling, song arrangement and wrap, per-section break/bass dynamics and mutes,
+  song-mode DSP, sub-bass synthesis, vintage model printing, slice-chain
+  editing/rendering and song/slice-chain state.
 - VST3 bundle validated with JUCE's `juce_vst3_helper -validate`: **success**, version
-  `0.6.0`, vendor `ACNA Audio`, sub-categories `Instrument` / `Synth`.
+  `0.7.1`, vendor `ACNA Audio`, sub-categories `Instrument` / `Synth`.
 - Release build with MSVC 19.44 / Visual Studio 2022 Build Tools against JUCE 8.0.6.
-- All six pages rendered at 1500 x 960, the tracker at 1200 x 760, and the spectral view inspected.
+- All seven pages rendered at 1500 x 960, the tracker at 1200 x 760, and the spectral view inspected.
 
 ---
 
@@ -352,7 +370,7 @@ installer/
 - The VST3 has not yet been scanned in a third-party DAW and the binaries are not signed
   with a code-signing certificate.
 - The sample audio is referenced by path; it is not embedded in the plug-in state. Resampled
-  audio is written to `%APPDATA%\ACNA Breaks\Resampled` before it becomes live.
+  audio is written to `Documents\ACNA Audio\BREAKS\Renders` before it becomes live.
 - Reopening a host project restores the plug-in state by design, and the JUCE standalone
   wrapper restores its last state. Use **NEW SESSION** for a clean start.
 - MIDI export preserves timing but not the audible result of probability or destructive

@@ -13,17 +13,21 @@ PluginProcessor
   std::atomic<shared_ptr<BreakSample>>     lock-free immutable sample publication
   PatternBank                              8 patterns x 6 lanes x 32 steps (atomic cells)
   SamplerEngine                            64-voice sample playback + per-event shaping
+  VintageSampler                           classic hardware profiles and destructive print
+  SubBassEngine                            four-voice jungle sub-bass instrument
   TapeEngine                               wow/flutter, saturation, generation loss, tape stop
   PerformanceFx                            beat repeat, stutter, micro-loop, gate, ring, comb, speed
   SpectralEngine                           STFT freeze, smear, frequency shift
+  SongModel                                16-section arrangement of pattern slots
   Master chain                             filter, drive, tape, FX, spectral, delay, reverb, width, limiter
-  State serialisation                      APVTS + sample metadata + tracker + chain + history
+  State serialisation                      APVTS + sample metadata + tracker + chain + song + slice chain + history
 
 PluginEditor
   WaveformLab                              slice map, DNA strip, ghost waveform, playhead
   TrackerGrid                              six-lane tracker view with command cells
   SamplePage / TrackerPage / TapePage       engine pages
   MutatePage / PerformPage / FxPage         generation, arrangement, performance FX
+  SongPage                                   song arranger, slice chain, models, sub bass
   MutatePage / PerformPage                  generation, history, arrangement, export
   BreaksLookAndFeel                         suite palette system and shared drawing
 ```
@@ -53,7 +57,7 @@ Rules:
 
 ---
 
-## Five engines
+## Engines
 
 ### 1. Sampler engine
 
@@ -129,11 +133,46 @@ resolution and painted as coloured cells with the slice map, markers and playhea
 on top.
 
 ### 4. Break sequencer
-
 The tracker is the break sequencer: rows are steps and channels are lanes. The audio
 scheduler converts PPQ into per-lane ordinals, applies swing, microtiming and probability,
 expands retrigger/ratchet/roll commands into a pending-hit queue, and triggers voices with
 sample-accurate intra-block offsets.
+
+### 4b. Song arranger and slice workbench
+
+`Source/dsp/SongModel.h` holds sixteen sections. Each section stores a pattern slot,
+a bar length of 1, 2, 4 or 8, an optional bass pattern, a bass transpose and independent
+break/bass enables. The audio thread reads the section atomically: the scheduler computes
+the absolute bar, folds it into the song length, finds the section and publishes its
+pattern through the existing `patternOverride`. Song mode therefore uses the same
+sample-accurate scheduler as manual pattern playback and wraps without a jump. When a
+section's break layer is muted the scheduler stops triggering and pending hits are
+discarded, producing a clean drop while the sub-bass layer can continue.
+
+The slice workbench is message-thread state in `PluginProcessor`: an ordered chain of
+slice indices. Editing the chain never touches audio. `renderSliceChain` renders the chain
+(per-slice gain, pitch, reverse, choke), writes a WAV to the renders folder and publishes
+the result as a new immutable `BreakSample`, which resets the chain to the new slice map.
+This is the deliberate arrange → render → resample → repeat loop.
+
+### 4c. Vintage sampler models
+
+`Source/dsp/VintageSampler.h` defines conversion profiles for the SP-1200, MPC60, S950,
+S1000, SP-12, Emax, Emulator II, EPS, Mirage, SK-1, FZ-1, S-50, DSS-1, Prophet 2000,
+Fairlight and generic 8/12-bit machines. Each profile supplies word length, working
+sample rate, input and output bandwidth, drive and noise. The sampler voice
+applies the profile at playback: an input one-pole, sample-and-hold decimation with a
+fractional rate accumulator, quantisation, saturation and an output one-pole. The
+`CHARACTER` parameter blends rate, word length, bandwidth and drive continuously. The same
+profile can be printed destructively into a buffer for the resample workflow.
+
+### 4d. Sub bass
+
+`Source/dsp/SubBass.*` is a fixed four-voice engine. It reads sixteen-step patterns from a
+static table, applies deterministic seed variations and accents, and triggers notes from
+the same PPQ clock as the tracker. Voices glide between notes, run through a one-pole
+low-pass and tanh drive, and are summed into the buffer before the master chain. All state
+is message-thread parameter data; the engine allocates nothing at run time.
 
 ### 5. Mutation engine
 
@@ -153,10 +192,12 @@ SAMPLE INPUT (WAV / AIFF / FLAC / MP3 / resample)
 ANALYSIS & SLICING (transients, DNA, manual markers)
   |
   v
-SAMPLER ENGINE (interpolation, pitch, reverse, envelope, crush)
+SAMPLER ENGINE (interpolation, pitch, reverse, envelope, crush, vintage model)
   |
   v
 TRACKER SCHEDULER (six lanes, probability, microtiming, rolls)
+  |
+SUB BASS (four voices, tempo-locked 16th grid) ---> SUM
   |
   v
 MASTER FILTER -> DRIVE -> TAPE -> PERFORMANCE FX -> SPECTRAL -> DELAY -> REVERB -> WIDTH -> OUTPUT -> CEILING
@@ -222,6 +263,8 @@ ACNA_BREAKS
       LANE index length
         EVENT step note velocity command value probability micro
   CHAIN                    eight pattern-slot assignments
+  SONG                     section length, per-section pattern and bars
+  SLICECHAIN               ordered slice indices
   HISTORY                  up to 16 mutation snapshots
 ```
 
@@ -268,6 +311,11 @@ changing the host project until it is saved.
 - **New mutation mode** - extend `mutationModeNames` and the mode branch in
   `PatternBank::generate`.
 - **New slice analysis** - extend `BreakDNA` and `BreakSample::analyse`.
+- **New song section behaviour** - extend `SongModel` and the bar-to-section mapping in
+  `processBlock`.
+- **New sampler model** - add a `VintageProfile` row and it appears in the model list and
+  print pass automatically.
+- **New bass pattern** - extend the pattern table and `bassPatternNames`.
 - **Shared ACNA module** - `Source/dsp` is plain C++ with no editor dependency and can be
   moved into a shared ACNA DSP library without changing the plug-in wrapper.
 
@@ -294,6 +342,12 @@ changing the host project until it is saved.
 15. default host time signature is exposed as 4/4;
 16. whole-break audition reports the sample source and stops the pattern;
 17. STOP halts pattern playback;
-18. REWIND returns the internal playhead to zero.
+18. REWIND returns the internal playhead to zero;
+19. song arranger builds and wraps a multi-section arrangement;
+20. per-section bass pattern, transpose, break mute and bass mute;
+21. song mode, vintage model and sub bass stay finite and audible;
+22. the sub-bass engine synthesises audio and the vintage print pass writes finite audio;
+23. slice chain editing, rendering and reset, plus full-song WAV export;
+24. song and slice-chain state round-trip.
 
 The VST3 bundle is validated with `juce_vst3_helper -validate`.

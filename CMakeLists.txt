@@ -1,6 +1,6 @@
-﻿cmake_minimum_required(VERSION 3.22)
+cmake_minimum_required(VERSION 3.22)
 
-project(ACNABreaks VERSION 0.6.0 LANGUAGES C CXX)
+project(ACNABreaks VERSION 0.7.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,12 +37,14 @@ endif()
 option(ACNABREAKS_COPY_PLUGIN_AFTER_BUILD "Copy the VST3 bundle into the system VST3 folder after building" OFF)
 
 juce_add_plugin(ACNABreaks
-    VERSION 0.6.0
+    VERSION 0.7.1
     COMPANY_NAME "ACNA Audio"
     BUNDLE_ID "audio.acna.breaks"
     PLUGIN_MANUFACTURER_CODE Acna
-    PLUGIN_CODE Abrk
+    PLUGIN_CODE AcBr
     PRODUCT_NAME "ACNA BREAKS"
+    PLUGIN_CATEGORY "Instrument"
+    VST3_CATEGORIES "Instrument"
     DESCRIPTION "Jungle break sampler, tracker, tape machine, mutation lab and performance station."
     FORMATS VST3 Standalone
     IS_SYNTH TRUE
@@ -51,7 +53,9 @@ juce_add_plugin(ACNABreaks
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD ${ACNABREAKS_COPY_PLUGIN_AFTER_BUILD}
-)
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Assets/acna-icon.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Assets/acna-icon.png"
+    )
 
 juce_generate_juce_header(ACNABreaks)
 
@@ -68,12 +72,16 @@ target_sources(ACNABreaks PRIVATE
     Source/dsp/PerformanceFx.h
     Source/dsp/SamplerEngine.cpp
     Source/dsp/SamplerEngine.h
+    Source/dsp/SongModel.h
     Source/dsp/SpectralEngine.cpp
     Source/dsp/SpectralEngine.h
+    Source/dsp/SubBass.cpp
+    Source/dsp/SubBass.h
     Source/dsp/TapeEngine.cpp
     Source/dsp/TapeEngine.h
     Source/dsp/TrackerModel.cpp
     Source/dsp/TrackerModel.h
+    Source/dsp/VintageSampler.h
     Source/ui/LookAndFeel.cpp
     Source/ui/LookAndFeel.h
     Source/ui/Theme.h

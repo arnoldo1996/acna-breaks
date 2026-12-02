@@ -1,5 +1,7 @@
 #include "Parameters.h"
 #include "dsp/PerformanceFx.h"
+#include "dsp/SubBass.h"
+#include "dsp/VintageSampler.h"
 
 namespace acna::breaks
 {
@@ -84,6 +86,24 @@ juce::AudioProcessorValueTreeState::ParameterLayout acna::breaks::createParamete
     floatParameter ("attack", "ms", 0.0f, 200.0f, 1.5f, 0.1f);
     floatParameter ("release", "ms", 5.0f, 2000.0f, 120.0f, 1.0f);
     layout.add (std::make_unique<AudioParameterChoice> (id ("loopMode"), "Loop Mode", loopModeNames(), 0));
+    layout.add (std::make_unique<AudioParameterChoice> (id ("samplerModel"), "Sampler Model",
+                                                       vintageModelNames(), 0));
+    percentParameter ("vintageAmount", 0.0f);
+
+    // ------------------------------------------------------------------
+    // Song / jungle station
+    // ------------------------------------------------------------------
+    layout.add (std::make_unique<AudioParameterBool> (id ("songMode"), "Song Mode", false));
+
+    layout.add (std::make_unique<AudioParameterBool> (id ("bassEnabled"), "Sub Bass", false));
+    layout.add (std::make_unique<AudioParameterInt> (id ("bassRoot"), "Bass Root", 21, 48, 33));
+    layout.add (std::make_unique<AudioParameterChoice> (id ("bassWave"), "Bass Wave", bassWaveNames(), 0));
+    layout.add (std::make_unique<AudioParameterChoice> (id ("bassPattern"), "Bass Pattern", bassPatternNames(), 0));
+    floatParameter ("bassCutoff", "Hz", 60.0f, 2000.0f, 240.0f, 1.0f);
+    percentParameter ("bassDrive", 30.0f);
+    percentParameter ("bassGlide", 12.0f);
+    percentParameter ("bassLevel", 75.0f);
+    layout.add (std::make_unique<AudioParameterInt> (id ("bassSeed"), "Bass Seed", 1, 9999, 174));
 
     // ------------------------------------------------------------------
     // Master

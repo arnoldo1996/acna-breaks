@@ -1,5 +1,6 @@
 ﻿#include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "AcnaUserPaths.h"
 
 #include <algorithm>
 #include <cmath>
@@ -163,6 +164,7 @@ namespace acna::breaks
         hostBlockSize = juce::jmax (16, samplesPerBlock);
 
         sampler.prepare (hostSampleRate);
+        bass.prepare (hostSampleRate);
         tape.prepare (hostSampleRate);
         performanceFx.prepare (hostSampleRate, hostBlockSize);
         spectral.prepare (hostSampleRate, hostBlockSize);
@@ -192,6 +194,7 @@ namespace acna::breaks
     void ACNABreaksAudioProcessor::releaseResources()
     {
         sampler.reset();
+        bass.reset();
         tape.reset();
         performanceFx.reset();
         spectral.reset();
@@ -248,7 +251,25 @@ namespace acna::breaks
         settings.releaseSamples = juce::jmax (1, (int) (readParam ("release") * 0.001f * (float) hostSampleRate));
         settings.interpolation = (Interpolation) juce::jlimit (0, 2, (int) readParam ("interpolation"));
         settings.loop = (int) readParam ("loopMode") == 1;
+        settings.vintageModel = (int) readParam ("samplerModel");
+        settings.vintageAmount = readParam ("vintageAmount") / 100.0f;
         return settings;
+    }
+
+    BassParams ACNABreaksAudioProcessor::makeBassParams() const
+    {
+        BassParams params;
+        params.enabled = readParam ("bassEnabled") > 0.5f;
+        params.rootNote = juce::jlimit (21, 48, (int) readParam ("bassRoot"));
+        params.waveform = (int) readParam ("bassWave");
+        params.cutoffHz = readParam ("bassCutoff");
+        params.drive = readParam ("bassDrive") / 100.0f;
+        params.glide = readParam ("bassGlide") / 100.0f;
+        params.level = readParam ("bassLevel") / 100.0f;
+        params.pattern = (int) readParam ("bassPattern");
+        params.seed = (int) readParam ("bassSeed");
+        params.bpm = juce::jlimit (30.0, 300.0, currentBpm.load());
+        return params;
     }
 
     //==============================================================================
@@ -326,6 +347,15 @@ namespace acna::breaks
     {
         heldSample = std::move (sample);
         liveSample.store (heldSample);
+
+        const juce::ScopedLock lock (sliceChainLock);
+        sliceChain.clear();
+
+        if (heldSample != nullptr)
+            for (int index = 0; index < heldSample->numSlices(); ++index)
+                sliceChain.push_back (index);
+
+        sliceChainRevision.fetch_add (1);
     }
 
     juce::String ACNABreaksAudioProcessor::getSampleName() const
@@ -743,6 +773,16 @@ namespace acna::breaks
         }
 
         patterns.clearAll();
+        song.clear();
+        bass.reset();
+        activeSongSection.store (0);
+        songModeWasActive = false;
+
+        {
+            const juce::ScopedLock lock (sliceChainLock);
+            sliceChain.clear();
+            sliceChainRevision.fetch_add (1);
+        }
 
         for (auto* parameter : getParameters())
             if (parameter != nullptr)
@@ -1077,6 +1117,7 @@ namespace acna::breaks
             playing = false;
             transportRunning.store (false);
             sampler.stopAll();
+            bass.reset();
             sampleAuditionSeconds.store (0.0);
             wholeSampleSolo.store (false);
 
@@ -1096,6 +1137,8 @@ namespace acna::breaks
             currentPpq.store (0.0);
             chainIndex = 0;
             lastChainBar = -1.0;
+            activeSongSection.store (0);
+            bass.reset();
 
             if (! useHostClock)
                 ppqStart = 0.0;
@@ -1150,8 +1193,30 @@ namespace acna::breaks
         }
 
         const auto chainEnabled = readParam ("chainEnabled") > 0.5f;
+        const auto songMode = readParam ("songMode") > 0.5f;
 
-        if (chainEnabled && playing)
+        if (songMode != songModeWasActive)
+        {
+            if (! songMode)
+                patternOverride.store (-1);
+
+            songModeWasActive = songMode;
+            lastChainBar = -1.0;
+        }
+
+        auto sectionBreakOn = true;
+
+        if (songMode && playing)
+        {
+            const auto barLength = (double) juce::jmax (0.25f, barLengthBeats.load());
+            const auto bar = (int) std::floor (ppqStart / barLength);
+            const auto section = song.getSectionAtBar (bar);
+            patternOverride.store (song.getSectionPattern (section));
+            activeSongSection.store (section);
+            sectionBreakOn = song.isSectionBreakOn (section);
+            lastChainBar = -1.0;
+        }
+        else if (chainEnabled && playing && ! songMode)
         {
             const auto bar = std::floor (ppqStart / (double) juce::jmax (0.25f, barLengthBeats.load()));
 
@@ -1162,10 +1227,20 @@ namespace acna::breaks
                 lastChainBar = bar;
             }
         }
-        else if (! chainEnabled)
+        else if (! chainEnabled && ! songMode)
         {
             lastChainBar = -1.0;
         }
+
+        state.breakEnabled = sectionBreakOn;
+
+        if (playing && ! sectionBreakOn && breakEnabledWasOn)
+            sampler.stopAll();
+
+        breakEnabledWasOn = ! playing || sectionBreakOn;
+
+        if (! playing)
+            activeSongSection.store (0);
 
         state.pattern = juce::jlimit (0, numPatterns - 1,
                                       patternOverride.load() >= 0 ? patternOverride.load() : paramPattern);
@@ -1196,6 +1271,8 @@ namespace acna::breaks
             internalPpq = 0.0;
             chainIndex = 0;
             lastChainBar = -1.0;
+            activeSongSection.store (0);
+            bass.reset();
             currentPpq.store (0.0);
 
             if (! useHostClock)
@@ -1208,6 +1285,7 @@ namespace acna::breaks
         if (panicRequest.exchange (false))
         {
             sampler.stopAll();
+            bass.stopAll();
             playing = false;
             transportRunning.store (false);
 
@@ -1218,6 +1296,7 @@ namespace acna::breaks
         if (stopVoicesRequest.exchange (false))
         {
             sampler.stopAll();
+            bass.reset();
 
             for (auto& hit : pendingHits)
                 hit.active = false;
@@ -1251,7 +1330,8 @@ namespace acna::breaks
         {
             for (int lane = 0; lane < numLanes; ++lane)
             {
-                scheduleLane (state, sample.get(), lane, numSamples);
+                if (state.breakEnabled)
+                    scheduleLane (state, sample.get(), lane, numSamples);
 
                 const auto stepPpq = 0.25 / juce::jmax (0.25f, state.laneRate[(size_t) lane]);
                 const auto ordinal = (long long) std::floor (ppqStart / stepPpq);
@@ -1263,13 +1343,35 @@ namespace acna::breaks
                 playheadStep[(size_t) lane].store (step);
             }
 
-            processPending (state, sample.get(), numSamples);
+            if (state.breakEnabled)
+                processPending (state, sample.get(), numSamples);
+            else
+                for (auto& hit : pendingHits)
+                    hit.active = false;
         }
 
         sampler.render (buffer, sample.get(), 0, numSamples,
                         sample != nullptr ? sample->generation : -1);
 
-        activeVoiceCount.store (sampler.getActiveVoiceCount());
+        auto bassParams = makeBassParams();
+        bassParams.enabled = bassParams.enabled && playing;
+
+        if (songMode && playing)
+        {
+            const auto section = activeSongSection.load();
+            const auto sectionPattern = song.getSectionBassPattern (section);
+
+            if (sectionPattern >= 0)
+                bassParams.pattern = sectionPattern;
+
+            bassParams.rootNote = juce::jlimit (21, 48, bassParams.rootNote
+                                                         + song.getSectionBassTranspose (section));
+            bassParams.enabled = bassParams.enabled && song.isSectionBassOn (section);
+        }
+        bass.process (buffer, 0, numSamples, bassParams,
+                      state.ppqStart, state.ppqPerSample);
+
+        activeVoiceCount.store (sampler.getActiveVoiceCount() + bass.getActiveVoiceCount());
 
         processMaster (buffer, state, numSamples);
 
@@ -1474,6 +1576,7 @@ namespace acna::breaks
         setParameter ("dawSync", 0.0f);
         setParameter ("tempoSync", 0.0f);
         setParameter ("chainEnabled", 0.0f);
+        setParameter ("songMode", 0.0f);
         setParameter ("play", 1.0f);
         setParameter ("tempo", (float) bpm);
 
@@ -1676,9 +1779,7 @@ namespace acna::breaks
         if (buffer.getNumSamples() <= 0)
             return false;
 
-        const auto directory = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                                   .getChildFile ("ACNA Breaks")
-                                   .getChildFile ("Resampled");
+        const auto directory = acna::userpaths::renders ("BREAKS");
         directory.createDirectory();
 
         const auto file = directory.getChildFile ("RESAMPLE_"
@@ -1699,9 +1800,301 @@ namespace acna::breaks
         return true;
     }
 
-    bool ACNABreaksAudioProcessor::stretchCurrentSample (float ratio)
+    //==============================================================================
+    // Song arrangement
+    //==============================================================================
+    void ACNABreaksAudioProcessor::autoArrangeSong()
     {
-        const auto current = liveSample.load();
+        song.autoArrange();
+        schedulerResetRequest.store (true);
+    }
+
+    bool ACNABreaksAudioProcessor::exportSongWav (const juce::File& file)
+    {
+        std::vector<int> order;
+
+        for (int section = 0; section < song.getLength(); ++section)
+            for (int bar = 0; bar < song.getSectionBars (section); ++bar)
+                order.push_back (song.getSectionPattern (section));
+
+        if (order.empty())
+            return false;
+
+        auto buffer = renderSequenceToBuffer (order, 1, true);
+
+        if (buffer.getNumSamples() <= 0)
+            return false;
+
+        writeWav (file, buffer, hostSampleRate);
+        return true;
+    }
+
+    //==============================================================================
+    // Slice workbench
+    //==============================================================================
+    int ACNABreaksAudioProcessor::getSliceChainLength() const
+    {
+        const juce::ScopedLock lock (sliceChainLock);
+        return (int) sliceChain.size();
+    }
+
+    int ACNABreaksAudioProcessor::getSliceChainEntry (int index) const
+    {
+        const juce::ScopedLock lock (sliceChainLock);
+
+        if (! juce::isPositiveAndBelow (index, (int) sliceChain.size()))
+            return -1;
+
+        return sliceChain[(size_t) index];
+    }
+
+    juce::String ACNABreaksAudioProcessor::getSliceChainSummary() const
+    {
+        const juce::ScopedLock lock (sliceChainLock);
+        juce::String summary;
+        const auto limit = juce::jmin ((int) sliceChain.size(), 24);
+
+        for (int index = 0; index < limit; ++index)
+        {
+            if (index > 0)
+                summary << " ";
+
+            summary << juce::String (sliceChain[(size_t) index] + 1).paddedLeft ('0', 2);
+        }
+
+        if ((int) sliceChain.size() > limit)
+            summary << " ...";
+
+        return summary;
+    }
+
+    void ACNABreaksAudioProcessor::resetSliceChain()
+    {
+        const juce::ScopedLock lock (sliceChainLock);
+        sliceChain.clear();
+
+        if (heldSample != nullptr)
+            for (int index = 0; index < heldSample->numSlices(); ++index)
+                sliceChain.push_back (index);
+
+        sliceChainRevision.fetch_add (1);
+    }
+
+    void ACNABreaksAudioProcessor::clearSliceChain()
+    {
+        const juce::ScopedLock lock (sliceChainLock);
+        sliceChain.clear();
+        sliceChainRevision.fetch_add (1);
+    }
+
+    void ACNABreaksAudioProcessor::moveSliceChainEntry (int from, int to)
+    {
+        const juce::ScopedLock lock (sliceChainLock);
+
+        if (! juce::isPositiveAndBelow (from, (int) sliceChain.size()))
+            return;
+
+        to = juce::jlimit (0, (int) sliceChain.size() - 1, to);
+        const auto value = sliceChain[(size_t) from];
+        sliceChain.erase (sliceChain.begin() + from);
+        sliceChain.insert (sliceChain.begin() + to, value);
+        sliceChainRevision.fetch_add (1);
+    }
+
+    void ACNABreaksAudioProcessor::duplicateSliceChainEntry (int index)
+    {
+        const juce::ScopedLock lock (sliceChainLock);
+
+        if (! juce::isPositiveAndBelow (index, (int) sliceChain.size()))
+            return;
+
+        if (sliceChain.size() >= 512)
+            return;
+
+        const auto value = sliceChain[(size_t) index];
+        sliceChain.insert (sliceChain.begin() + index + 1, value);
+        sliceChainRevision.fetch_add (1);
+    }
+
+    void ACNABreaksAudioProcessor::removeSliceChainEntry (int index)
+    {
+        const juce::ScopedLock lock (sliceChainLock);
+
+        if (sliceChain.size() <= 1 || ! juce::isPositiveAndBelow (index, (int) sliceChain.size()))
+            return;
+
+        sliceChain.erase (sliceChain.begin() + index);
+        sliceChainRevision.fetch_add (1);
+    }
+
+    void ACNABreaksAudioProcessor::shuffleSliceChain()
+    {
+        const juce::ScopedLock lock (sliceChainLock);
+
+        if (sliceChain.size() < 2)
+            return;
+
+        juce::Random random ((juce::int64) juce::Time::getMillisecondCounterHiRes());
+
+        for (int index = (int) sliceChain.size() - 1; index > 0; --index)
+            std::swap (sliceChain[(size_t) index], sliceChain[(size_t) random.nextInt (index + 1)]);
+
+        sliceChainRevision.fetch_add (1);
+    }
+
+    void ACNABreaksAudioProcessor::reverseSliceChain()
+    {
+        const juce::ScopedLock lock (sliceChainLock);
+        std::reverse (sliceChain.begin(), sliceChain.end());
+        sliceChainRevision.fetch_add (1);
+    }
+
+    bool ACNABreaksAudioProcessor::renderSliceChain (const juce::String& name)
+    {
+        const auto sample = liveSample.load();
+
+        if (sample == nullptr || sample->audio == nullptr)
+            return false;
+
+        std::vector<int> chain;
+
+        {
+            const juce::ScopedLock lock (sliceChainLock);
+            chain = sliceChain;
+        }
+
+        if (chain.empty())
+            return false;
+
+        constexpr float fadeSamples = 24.0f;
+        double totalSamples = 0.0;
+
+        for (auto index : chain)
+        {
+            const auto* slice = sample->getSlice (index);
+
+            if (slice == nullptr || slice->mute || slice->length() <= 0)
+                continue;
+
+            const auto ratio = std::pow (2.0, (double) slice->pitch / 12.0);
+            totalSamples += (double) slice->length() / juce::jmax (0.25, ratio);
+        }
+
+        const auto outputLength = juce::jlimit (64, (int) (hostSampleRate * 60.0), (int) std::ceil (totalSamples));
+
+        if (outputLength <= 64)
+            return false;
+
+        juce::AudioBuffer<float> output (2, outputLength);
+        output.clear();
+        int writePosition = 0;
+
+        for (auto index : chain)
+        {
+            const auto* slice = sample->getSlice (index);
+
+            if (slice == nullptr || slice->mute || slice->length() <= 0 || writePosition >= outputLength)
+                continue;
+
+            const auto ratio = juce::jmax (0.25, std::pow (2.0, (double) slice->pitch / 12.0));
+            const auto segmentLength = juce::jmax (1, (int) std::floor ((double) slice->length() / ratio));
+
+            for (int i = 0; i < segmentLength && writePosition + i < outputLength; ++i)
+            {
+                auto position = (double) i * ratio;
+
+                if (slice->reverse)
+                    position = (double) juce::jmax (0, slice->length() - 1) - position;
+
+                const auto lower = (int) std::floor (position);
+                const auto upper = juce::jmin (slice->length() - 1, lower + 1);
+                const auto fraction = (float) (position - (double) lower);
+                auto fade = 1.0f;
+
+                if ((float) i < fadeSamples)
+                    fade *= (float) i / fadeSamples;
+
+                if ((float) (segmentLength - 1 - i) < fadeSamples)
+                    fade *= (float) (segmentLength - 1 - i) / fadeSamples;
+
+                for (int channel = 0; channel < 2; ++channel)
+                {
+                    const auto a = sample->sample (channel, slice->start + lower);
+                    const auto b = sample->sample (channel, slice->start + upper);
+                    output.setSample (channel, writePosition + i,
+                                      (a + (b - a) * fraction) * slice->gain * fade);
+                }
+            }
+
+            writePosition += segmentLength;
+        }
+
+        if (writePosition <= 64)
+            return false;
+
+        output.setSize (2, writePosition, true, true, true);
+
+        const auto directory = acna::userpaths::renders ("BREAKS");
+        directory.createDirectory();
+        const auto label = name.isNotEmpty() ? name : "SLICE CHAIN";
+        const auto file = directory.getChildFile ("CHAIN_"
+            + juce::Time::getCurrentTime().formatted ("%Y%m%d_%H%M%S") + ".wav");
+        writeWav (file, output, sample->sourceSampleRate);
+
+        const auto generation = (heldSample != nullptr ? heldSample->generation : 0) + 1;
+        auto loaded = BreakSample::fromAudioBuffer (output, sample->sourceSampleRate,
+                                                    label + "  /  G" + juce::String (generation),
+                                                    file.getFullPathName(), sliceSensitivity.load());
+
+        if (loaded == nullptr)
+            return false;
+
+        loaded->generation = generation;
+        publishSample (loaded);
+        schedulerResetRequest.store (true);
+        return true;
+    }
+
+    bool ACNABreaksAudioProcessor::printVintageModelToSample()
+    {
+        const auto sample = liveSample.load();
+        const auto model = (int) readParam ("samplerModel");
+        const auto amount = readParam ("vintageAmount") / 100.0f;
+
+        if (sample == nullptr || sample->audio == nullptr || model <= 0 || amount <= 0.0001f)
+            return false;
+
+        juce::AudioBuffer<float> output (*sample->audio);
+        printVintageModel (output, sample->sourceSampleRate, model, amount);
+
+        const auto directory = acna::userpaths::renders ("BREAKS");
+        directory.createDirectory();
+        const auto file = directory.getChildFile ("MODEL_"
+            + juce::String (vintageModelShortName (model)) + "_"
+            + juce::Time::getCurrentTime().formatted ("%Y%m%d_%H%M%S") + ".wav");
+        writeWav (file, output, sample->sourceSampleRate);
+
+        const auto generation = (heldSample != nullptr ? heldSample->generation : 0) + 1;
+        auto loaded = BreakSample::fromAudioBuffer (output, sample->sourceSampleRate,
+                                                    sample->name + "  /  " + vintageModelShortName (model),
+                                                    file.getFullPathName(), sliceSensitivity.load());
+
+        if (loaded == nullptr)
+            return false;
+
+        loaded->generation = generation;
+        publishSample (loaded);
+        schedulerResetRequest.store (true);
+        return true;
+    }
+
+    int ACNABreaksAudioProcessor::getBassPatternSemitone (int step) const
+    {
+        return getBassStep ((int) readParam ("bassPattern"), (int) readParam ("bassSeed"), step).semitone;
+    }
+
+    bool ACNABreaksAudioProcessor::stretchCurrentSample (float ratio)
+    {        const auto current = liveSample.load();
 
         if (current == nullptr || current->audio == nullptr || current->length() < 64)
             return false;
@@ -1752,9 +2145,7 @@ namespace acna::breaks
             inputPosition += (double) hopIn;
         }
 
-        const auto directory = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
-                                   .getChildFile ("ACNA Breaks")
-                                   .getChildFile ("Stretched");
+        const auto directory = acna::userpaths::renders ("BREAKS");
         directory.createDirectory();
 
         const auto file = directory.getChildFile ("STRETCH_"
@@ -1804,6 +2195,23 @@ namespace acna::breaks
             }
 
             root.addChild (chain, -1, nullptr);
+            root.addChild (song.toValueTree(), -1, nullptr);
+
+            {
+                const juce::ScopedLock chainLock (sliceChainLock);
+                juce::ValueTree sliceChainTree ("SLICECHAIN");
+                sliceChainTree.setProperty ("count", (int) sliceChain.size(), nullptr);
+
+                for (int index = 0; index < (int) sliceChain.size(); ++index)
+                {
+                    juce::ValueTree entry ("ENTRY");
+                    entry.setProperty ("index", index, nullptr);
+                    entry.setProperty ("slice", sliceChain[(size_t) index], nullptr);
+                    sliceChainTree.addChild (entry, -1, nullptr);
+                }
+
+                root.addChild (sliceChainTree, -1, nullptr);
+            }
 
             juce::ValueTree historyTree ("HISTORY");
 
@@ -1853,6 +2261,8 @@ namespace acna::breaks
                     chainPatterns[(size_t) slotIndex].store (juce::jlimit (0, numPatterns - 1,
                                                                            (int) slot.getProperty ("pattern", slotIndex)));
             }
+
+        song.fromValueTree (root.getChildWithName ("SONG"));
 
         history.clear();
 
@@ -1904,6 +2314,28 @@ namespace acna::breaks
                 restored->applyMetadata (sampleTree);
                 publishSample (restored);
             }
+        }
+
+        if (auto chainTree = root.getChildWithName ("SLICECHAIN"); chainTree.isValid())
+        {
+            const juce::ScopedLock chainLock (sliceChainLock);
+            sliceChain.clear();
+            const auto sliceCount = heldSample != nullptr ? heldSample->numSlices() : 0;
+
+            for (int index = 0; index < chainTree.getNumChildren(); ++index)
+            {
+                const auto entry = chainTree.getChild (index);
+                const auto slice = (int) entry.getProperty ("slice", -1);
+
+                if (juce::isPositiveAndBelow (slice, sliceCount))
+                    sliceChain.push_back (slice);
+            }
+
+            if (sliceChain.empty())
+                for (int index = 0; index < sliceCount; ++index)
+                    sliceChain.push_back (index);
+
+            sliceChainRevision.fetch_add (1);
         }
     }
 

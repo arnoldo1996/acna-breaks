@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BreakSample.h"
+#include "VintageSampler.h"
 
 #include <array>
 
@@ -29,6 +30,8 @@ namespace acna::breaks
         bool reverse = false;
         bool loop = false;
         Interpolation interpolation = Interpolation::cubic;
+        int vintageModel = 0;
+        float vintageAmount = 0.0f;
     };
 
     class SamplerEngine
@@ -88,6 +91,18 @@ namespace acna::breaks
             float heldLeft = 0.0f;
             float heldRight = 0.0f;
             Interpolation interpolation = Interpolation::cubic;
+            int vintageModel = 0;
+            float vintageAmount = 0.0f;
+            float vintageRate = 1.0f;
+            float vintagePhase = 1.0f;
+            float vintageInputL = 0.0f;
+            float vintageInputR = 0.0f;
+            float vintageInputCoefficient = 1.0f;
+            float vintageOutputL = 0.0f;
+            float vintageOutputR = 0.0f;
+            float vintageOutputCoefficient = 1.0f;
+            float vintageLevels = 8388608.0f;
+            float vintageDriveGain = 1.0f;
             uint64_t age = 0;
         };
 

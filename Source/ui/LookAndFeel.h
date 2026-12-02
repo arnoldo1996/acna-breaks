@@ -1,12 +1,14 @@
 #pragma once
 
 #include "Theme.h"
+#include "AcnaBrandTheme.h"
 
 class BreaksLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
     BreaksLookAndFeel();
     void setPalette (int index);
+    void setBrandMode (acna::brandtheme::Mode mode);
     void setUiScale (float scale) noexcept { uiScale = juce::jlimit (0.40f, 2.0f, scale); }
     const BreaksPalette& getPalette() const noexcept { return palette; }
 
@@ -23,6 +25,7 @@ public:
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
 
 private:
+    void applyPalette (const BreaksPalette& newPalette);
     BreaksPalette palette;
     float uiScale = 1.0f;
 };

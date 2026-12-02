@@ -133,6 +133,35 @@ namespace acna::breaks
         voice->filterCoefficient = 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi
                                                     * juce::jmin (cutoff, (float) hostSampleRate * 0.45f)
                                                     / (float) hostSampleRate);
+
+        const auto amount = juce::jlimit (0.0f, 1.0f, settings.vintageAmount);
+        voice->vintageModel = juce::jlimit (0, (int) VintageModel::count - 1, settings.vintageModel);
+        voice->vintageAmount = amount;
+
+        if (voice->vintageModel > 0 && amount > 0.0001f)
+        {
+            const auto& profile = vintageProfile (voice->vintageModel);
+            const auto effectiveRate = hostSampleRate + ((double) profile.sampleRateHz - hostSampleRate) * (double) amount;
+            voice->vintageRate = juce::jlimit (0.02f, 1.0f, (float) (effectiveRate / hostSampleRate));
+
+            const auto effectiveBits = 24.0f - (24.0f - profile.bits) * amount;
+            voice->vintageLevels = std::pow (2.0f, juce::jlimit (4.0f, 24.0f, effectiveBits) - 1.0f);
+
+            const auto nyquistGuard = (float) hostSampleRate * 0.45f;
+            const auto inputCutoff = juce::jlimit (40.0f, nyquistGuard,
+                                                   juce::jmin (nyquistGuard, profile.inputCutoffHz) * amount
+                                                       + nyquistGuard * (1.0f - amount));
+            const auto outputCutoff = juce::jlimit (40.0f, nyquistGuard,
+                                                    juce::jmin (nyquistGuard, profile.outputCutoffHz) * amount
+                                                        + nyquistGuard * (1.0f - amount));
+
+            voice->vintageInputCoefficient = 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi
+                                                              * inputCutoff / (float) hostSampleRate);
+            voice->vintageOutputCoefficient = 1.0f - std::exp (-2.0f * juce::MathConstants<float>::pi
+                                                               * outputCutoff / (float) hostSampleRate);
+            voice->vintageDriveGain = 1.0f + profile.drive * amount * 4.0f;
+            voice->vintagePhase = 1.0f;
+        }
     }
 
     void SamplerEngine::stopLane (int lane)
@@ -201,8 +230,32 @@ namespace acna::breaks
             return;
         }
 
-        const auto levels = (float) (1 << juce::jlimit (1, 24, voice.bitDepth));
+        const auto cleanLevels = (float) (1 << juce::jlimit (1, 24, voice.bitDepth));
         const auto outputChannels = output.getNumChannels();
+        const auto vintage = voice.vintageModel > 0 && voice.vintageAmount > 0.0001f;
+        const auto quantiseLevels = vintage ? juce::jmin (cleanLevels, voice.vintageLevels) : cleanLevels;
+
+        const auto clampPosition = [&voice]()
+        {
+            if (voice.position >= (double) voice.end || voice.position < (double) voice.start)
+            {
+                if (voice.loop)
+                {
+                    const auto span = (double) juce::jmax (1, voice.end - voice.start);
+                    while (voice.position >= (double) voice.end) voice.position -= span;
+                    while (voice.position < (double) voice.start) voice.position += span;
+                }
+                else
+                {
+                    if (voice.fadeRemaining == 0)
+                        voice.fadeRemaining = 48;
+
+                    voice.position = juce::jlimit ((double) voice.start,
+                                                   (double) juce::jmax (voice.start, voice.end - 1),
+                                                   voice.position);
+                }
+            }
+        };
 
         for (int i = 0; i < numSamples && voice.active; ++i)
         {
@@ -212,29 +265,36 @@ namespace acna::breaks
                 continue;
             }
 
-            if (voice.holdCounter == 0)
+            if (vintage)
             {
-                if (voice.position >= (double) voice.end || voice.position < (double) voice.start)
-                {
-                    if (voice.loop)
-                    {
-                        const auto span = (double) juce::jmax (1, voice.end - voice.start);
-                        while (voice.position >= (double) voice.end) voice.position -= span;
-                        while (voice.position < (double) voice.start) voice.position += span;
-                    }
-                    else
-                    {
-                        if (voice.fadeRemaining == 0)
-                            voice.fadeRemaining = 48;
+                voice.vintagePhase += voice.vintageRate;
 
-                        voice.position = juce::jlimit ((double) voice.start, (double) juce::jmax (voice.start, voice.end - 1),
-                                                       voice.position);
-                    }
+                if (voice.vintagePhase >= 1.0f)
+                {
+                    voice.vintagePhase -= 1.0f;
+                    clampPosition();
+
+                    const auto rawLeft = readInterpolated (voice, 0, voice.position);
+                    const auto rawRight = readInterpolated (voice, 1, voice.position);
+                    voice.vintageInputL += voice.vintageInputCoefficient * (rawLeft - voice.vintageInputL);
+                    voice.vintageInputR += voice.vintageInputCoefficient * (rawRight - voice.vintageInputR);
+                    voice.position += voice.increment * (double) voice.crush;
                 }
 
-                voice.heldLeft = std::round (readInterpolated (voice, 0, voice.position) * levels) / levels;
-                voice.heldRight = std::round (readInterpolated (voice, 1, voice.position) * levels) / levels;
-                voice.position += voice.increment * (double) voice.crush;
+                auto left = std::round (voice.vintageInputL * quantiseLevels) / quantiseLevels;
+                auto right = std::round (voice.vintageInputR * quantiseLevels) / quantiseLevels;
+
+                if (voice.vintageDriveGain > 1.001f)
+                {
+                    const auto normalise = std::tanh (voice.vintageDriveGain);
+                    left = std::tanh (left * voice.vintageDriveGain) / normalise;
+                    right = std::tanh (right * voice.vintageDriveGain) / normalise;
+                }
+
+                voice.vintageOutputL += voice.vintageOutputCoefficient * (left - voice.vintageOutputL);
+                voice.vintageOutputR += voice.vintageOutputCoefficient * (right - voice.vintageOutputR);
+                voice.heldLeft = voice.vintageOutputL;
+                voice.heldRight = voice.vintageOutputR;
 
                 if (voice.filterCoefficient < 0.999f)
                 {
@@ -244,8 +304,27 @@ namespace acna::breaks
                     voice.heldRight = voice.filterStateR;
                 }
             }
+            else
+            {
+                if (voice.holdCounter == 0)
+                {
+                    clampPosition();
 
-            voice.holdCounter = (voice.holdCounter + 1) % voice.crush;
+                    voice.heldLeft = std::round (readInterpolated (voice, 0, voice.position) * cleanLevels) / cleanLevels;
+                    voice.heldRight = std::round (readInterpolated (voice, 1, voice.position) * cleanLevels) / cleanLevels;
+                    voice.position += voice.increment * (double) voice.crush;
+
+                    if (voice.filterCoefficient < 0.999f)
+                    {
+                        voice.filterStateL += voice.filterCoefficient * (voice.heldLeft - voice.filterStateL);
+                        voice.filterStateR += voice.filterCoefficient * (voice.heldRight - voice.filterStateR);
+                        voice.heldLeft = voice.filterStateL;
+                        voice.heldRight = voice.filterStateR;
+                    }
+                }
+
+                voice.holdCounter = (voice.holdCounter + 1) % voice.crush;
+            }
 
             if (voice.envelope < 1.0f && ! voice.releasing)
                 voice.envelope = juce::jmin (1.0f, voice.envelope + voice.envelopeIncrement);

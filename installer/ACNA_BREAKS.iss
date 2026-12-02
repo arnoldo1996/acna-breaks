@@ -1,4 +1,4 @@
-﻿; ---------------------------------------------------------------------------
+; ---------------------------------------------------------------------------
 ; ACNA BREAKS - ACNA Audio
 ; Installs the standalone application under Program Files\ACNA Audio\ACNA BREAKS
 ; and lets the user choose the VST3 folder (default Common Files\VST3).
@@ -8,13 +8,16 @@
 
 #define AppName "ACNA BREAKS"
 #ifndef AppVersion
-  #define AppVersion "0.6.0"
+  #define AppVersion "0.7.1"
 #endif
 #define AppPublisher "ACNA Audio"
 #define AppId "{{7A1C4B2E-5D9F-43A8-B6C1-2F8E4D7A9B30}"
 #define BuildDir "..\build\ACNABreaks_artefacts\Release"
 
 [Setup]
+WizardImageFile=..\Assets\acna-wizard.bmp
+WizardSmallImageFile=..\Assets\acna-wizard-small.bmp
+SetupIconFile=..\Assets\acna-audio.ico
 AppId={#AppId}
 AppName={#AppName}
 AppVersion={#AppVersion}
@@ -113,3 +116,4 @@ begin
       DelTree(AddBackslash(Folder) + 'ACNA BREAKS.vst3', True, True, True);
   end;
 end;
+

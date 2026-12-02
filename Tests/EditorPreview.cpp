@@ -47,7 +47,7 @@ int main (int argc, char** argv)
     const auto base = argc > 1 ? juce::File (juce::String (argv[1]))
                                : juce::File::getCurrentWorkingDirectory().getChildFile ("acna-breaks-preview.png");
 
-    for (int page = 0; page < 6; ++page)
+    for (int page = 0; page < 7; ++page)
     {
         editor->showPageForPreview (page);
         auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
@@ -83,7 +83,7 @@ int main (int argc, char** argv)
     // Compact layout check.
     editor->setSize (1200, 760);
 
-    for (int page = 0; page < 6; ++page)
+    for (int page = 0; page < 7; ++page)
     {
         editor->showPageForPreview (page);
         auto compact = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);

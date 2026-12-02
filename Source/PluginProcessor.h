@@ -6,7 +6,9 @@
 #include "dsp/BreakSample.h"
 #include "dsp/PerformanceFx.h"
 #include "dsp/SamplerEngine.h"
+#include "dsp/SongModel.h"
 #include "dsp/SpectralEngine.h"
+#include "dsp/SubBass.h"
 #include "dsp/TapeEngine.h"
 #include "dsp/TrackerModel.h"
 
@@ -102,6 +104,38 @@ namespace acna::breaks
         void clearPatternOverride() { patternOverride.store (-1); }
 
         // ------------------------------------------------------------------
+        // Song arrangement
+        // ------------------------------------------------------------------
+        SongModel& getSongModel() noexcept { return song; }
+        const SongModel& getSongModel() const noexcept { return song; }
+        int getActiveSongSection() const { return activeSongSection.load(); }
+        bool isSongMode() const { return readParam ("songMode") > 0.5f; }
+        bool exportSongWav (const juce::File&);
+        void autoArrangeSong();
+
+        // ------------------------------------------------------------------
+        // Slice workbench
+        // ------------------------------------------------------------------
+        int getSliceChainLength() const;
+        int getSliceChainEntry (int index) const;
+        juce::String getSliceChainSummary() const;
+        void resetSliceChain();
+        void clearSliceChain();
+        void moveSliceChainEntry (int from, int to);
+        void duplicateSliceChainEntry (int index);
+        void removeSliceChainEntry (int index);
+        void shuffleSliceChain();
+        void reverseSliceChain();
+        bool renderSliceChain (const juce::String& name = { });
+        bool printVintageModelToSample();
+
+        // ------------------------------------------------------------------
+        // Sub bass
+        // ------------------------------------------------------------------
+        int getBassPatternSemitone (int step) const;
+        int getActiveBassVoiceCount() const { return bass.getActiveVoiceCount(); }
+
+        // ------------------------------------------------------------------
         // Mutation history
         // ------------------------------------------------------------------
         int getHistoryCount() const;
@@ -179,6 +213,7 @@ namespace acna::breaks
             std::array<bool, numLanes> laneMute { };
             std::array<int, numLanes> laneLength { };
             std::array<float, numLanes> laneRate { };
+            bool breakEnabled = true;
             PlaybackSettings baseSettings;
         };
 
@@ -201,6 +236,7 @@ namespace acna::breaks
         void resetScheduler();
 
         PlaybackSettings makePlaybackSettings() const;
+        BassParams makeBassParams() const;
         float readParam (const char* id) const;
 
         void publishSample (std::shared_ptr<const BreakSample>);
@@ -214,7 +250,9 @@ namespace acna::breaks
         std::array<LaneParameterPointers, numLanes> laneParameterPointers;
 
         PatternBank patterns;
+        SongModel song;
         SamplerEngine sampler;
+        SubBassEngine bass;
         TapeEngine tape;
         PerformanceFx performanceFx;
         SpectralEngine spectral;
@@ -257,10 +295,16 @@ namespace acna::breaks
         double internalPpq = 0.0;
         int lastParamPattern = 0;
         bool sessionHasPatternEdits = false;
+        bool songModeWasActive = false;
+        bool breakEnabledWasOn = true;
         int chainIndex = 0;
         double lastChainBar = -1.0;
 
         std::array<std::atomic<int>, numPatterns> chainPatterns;
+        std::atomic<int> activeSongSection { 0 };
+        std::vector<int> sliceChain;
+        mutable juce::CriticalSection sliceChainLock;
+        std::atomic<long long> sliceChainRevision { 0 };
         mutable juce::CriticalSection historyLock;
         std::vector<HistoryEntry> history;
 

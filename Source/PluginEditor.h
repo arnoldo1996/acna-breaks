@@ -17,6 +17,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
 
     void setStatus (const juce::String&);
     void loadSampleFile (const juce::File&);
@@ -41,6 +42,7 @@ private:
     class MutatePage;
     class PerformPage;
     class FxPage;
+    class SongPage;
 
     void timerCallback() override;
     void setPage (int index);
@@ -64,6 +66,7 @@ private:
     std::unique_ptr<MutatePage> mutatePage;
     std::unique_ptr<PerformPage> performPage;
     std::unique_ptr<FxPage> fxPage;
+    std::unique_ptr<SongPage> songPage;
 
     juce::Label logo;
     juce::Label brand;
@@ -93,7 +96,7 @@ private:
     juce::TextButton newSessionButton { "NEW SESSION" };
     juce::TextButton tapeStopButton { "TAPE STOP" };
     juce::TextButton panicButton { "PANIC" };
-    std::array<juce::TextButton, 6> pageTabs;
+    std::array<juce::TextButton, 7> pageTabs;
     juce::ComboBox paletteChooser;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> tempoSyncAttachment;
@@ -105,6 +108,9 @@ private:
     int pageIndex = 0;
     int selectedSlice = 0;
     int paletteIndex = -1;
+    int paramPaletteSeen = -1;
+    int appliedBrandMode = -1;
+    bool brandModeActive = true;
     float uiScale = 1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ACNABreaksAudioProcessorEditor)
